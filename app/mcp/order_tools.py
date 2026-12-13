@@ -12,7 +12,7 @@ Author: Jason Antman, 2026.
 
 from typing import Any, Optional
 
-from app.catalog_service import CatalogService
+from app.catalog_service import KEEP, CatalogService
 from app.mcp.product_tools import (
     NEW_PRODUCT_SCHEMA,
     PRODUCT_REF_PROPERTIES,
@@ -265,15 +265,13 @@ def get_order(args: dict) -> dict:
 )
 def edit_order(args: dict) -> dict:
     service = _get_catalog_service()
-    # update_order clears the date and reference when given None, so the
-    # fields left out are passed through as they are now.
+    # A field left out is left alone on every line (KEEP); null clears it.
     current = _service_call(service.get_order, args['vendor'], args['order_number'])
     new_number = args.get('new_order_number') or current['order_number']
     _order_call(
         service.update_order, current['vendor'], current['order_number'], new_number,
-        order_date=args['order_date'] if 'order_date' in args else current['order_date'],
-        order_reference=(args['order_reference'] if 'order_reference' in args
-                         else current['order_reference']),
+        order_date=args.get('order_date', KEEP),
+        order_reference=args.get('order_reference', KEEP),
         details=args.get('details'),
     )
     return {'order': _order(service, current['vendor'], new_number)}
@@ -284,9 +282,10 @@ def edit_order(args: dict) -> dict:
     title='Receive an order',
     description=(
         'Mark an order (or chosen lines of it) received. Each line may set the product\'s '
-        'shelf count (a fresh count, dated now, which also clears a low/out flag) and move '
-        'it. lines omitted receives every line as ordered. All or nothing. Receiving a line '
-        'already received is skipped, not counted twice.'
+        'shelf count (a fresh count, dated now) and move it. Receiving a line clears its '
+        'product\'s low/out flag. lines omitted receives every line as ordered. All or '
+        'nothing. A line already received is not received or counted twice, and its '
+        'quantity and notes are left alone; a count or move given for it still applies.'
     ),
     input_schema=schema({
         **ORDER_KEY,

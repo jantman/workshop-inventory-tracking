@@ -579,6 +579,19 @@ class TestRecapture:
         assert len(catalog.find_mcmaster_order_lines('GRINDER-AND-MISC')) == 2
         assert catalog.find_mcmaster_order_lines('MISC-AND-GRINDER') == []
 
+    def test_a_renamed_order_keeps_its_order_details(self, catalog, order):
+        """072 D1: order-level data follows the order through a refile."""
+        catalog.capture_mcmaster_order(order, include_all(order))
+        catalog.update_order(MCMASTER_VENDOR, 'MISC-AND-GRINDER', 'MISC-AND-GRINDER',
+                             details={'total': '42.00'})
+        renamed = build_order(order_number='GRINDER-AND-MISC')
+
+        catalog.capture_mcmaster_order(renamed, include_all(renamed))
+
+        assert catalog.get_order(MCMASTER_VENDOR, 'GRINDER-AND-MISC')['details']['total'] == (
+            Decimal('42.00'))
+        assert catalog.get_order_details(MCMASTER_VENDOR, 'MISC-AND-GRINDER') is None
+
     def test_a_rename_that_also_adds_a_line_keeps_the_order_whole(
             self, catalog, order):
         """Without the refile this split one order across two names, with no

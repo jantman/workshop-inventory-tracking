@@ -8,6 +8,7 @@ names a bundle of the order it is on.
 Author: Jason Antman, 2026.
 """
 
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -58,6 +59,29 @@ class TestRenumber:
         assert moved['details']['bundles'] == [{'label': 'Kit', 'price': Decimal('25.50')}]
         assert moved['lines'][0]['bundle_label'] == 'Kit'
         assert _rows(catalog) == (1, 1)
+
+    def test_a_details_only_edit_leaves_dates_and_references_alone(self, catalog):
+        first = catalog.create_product(description='Dated first')
+        second = catalog.create_product(description='Dated second')
+        catalog.record_order(VENDOR, 'SS-5', order_date='2026-01-05T10:00:00',
+                             order_reference='PO-A', lines=[
+                                 {'product': first.id, 'quantity': 1},
+                                 {'product': second.id, 'quantity': 1}])
+        later = catalog.get_order(VENDOR, 'SS-5')['lines'][1]['purchase_id']
+        catalog.update_purchase(later, order_date='2026-01-07T09:00:00', order_reference='PO-B')
+
+        catalog.update_order(VENDOR, 'SS-5', 'SS-5', details={'total': '5'})
+
+        lines = catalog.get_order(VENDOR, 'SS-5')['lines']
+        assert [(line['order_date'], line['order_reference']) for line in lines] == [
+            (datetime(2026, 1, 5, 10, 0), 'PO-A'), (datetime(2026, 1, 7, 9, 0), 'PO-B')]
+
+    def test_none_still_clears_as_the_web_form_does(self, catalog, order):
+        catalog.update_order(VENDOR, ORDER, ORDER, order_date=None, order_reference=None)
+
+        lines = catalog.get_order(VENDOR, ORDER)['lines']
+        assert all(line['order_date'] is None for line in lines)
+        assert all(line['order_reference'] is None for line in lines)
 
     def test_a_number_another_order_uses_is_refused(self, catalog, order):
         other = catalog.create_product(description='Other')

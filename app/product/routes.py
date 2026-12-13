@@ -25,6 +25,7 @@ from app.catalog_service import (
     DETAIL_FIELD_MAX_LENGTHS,
     DIGIKEY_ORDER_VENDOR,
     DIGIKEY_VENDOR,
+    KEEP,
     MCMASTER_ORDER_VENDOR,
     MCMASTER_VENDOR,
     VENDOR_SCOPED_TYPES,
@@ -3368,9 +3369,8 @@ def api_get_order(vendor: str, order_number: str):
 def api_update_order(vendor: str, order_number: str):
     """Correct an order's number, date, reference and details (072 US1).
 
-    ``update_order`` clears a date or reference it is not given, so the current
-    values are passed through for keys the body leaves out; an explicit null
-    clears.
+    A key the body leaves out is left alone on every line; an explicit null
+    clears it.
     """
     service = _get_catalog_service()
     body = _json_body(_ORDER_PATCH_FIELDS)
@@ -3381,11 +3381,8 @@ def api_update_order(vendor: str, order_number: str):
         vendor,
         order_number,
         new_number,
-        order_date=body['order_date'] if 'order_date' in body else current['order_date'],
-        order_reference=(
-            body['order_reference'] if 'order_reference' in body
-            else current['order_reference']
-        ),
+        order_date=body.get('order_date', KEEP),
+        order_reference=body.get('order_reference', KEEP),
         details=body.get('details'),
     )
     if not updated:

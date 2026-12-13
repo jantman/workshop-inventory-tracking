@@ -3374,8 +3374,11 @@ shows the details and bundles when an order has them.
 - **ReceiveLine**: `{purchase_id, quantity, count, location, sub_location,
   notes}`; only `purchase_id` is required. `quantity` is what arrived when it
   differs from the order. `count` is the shelf count after the receipt: it sets
-  the product's count, dated now, and clears a low or out flag. `location` and
-  `sub_location` move the product. Two counts for one product are refused.
+  the product's count, dated now. `location` and `sub_location` move the
+  product. Two counts for one product are refused. Receiving a line clears its
+  product's low or out flag. A line already received is not received again and
+  its `quantity` and `notes` are ignored, but a `count` or move given for it
+  still applies.
 - **OrderLine** (in an answer): `{purchase_id, line_number, product: {product_id,
   code, description}, quantity, unit_price, pack_size, pack_price,
   bundle_label, vendor, order_number, order_reference, vendor_item_id,

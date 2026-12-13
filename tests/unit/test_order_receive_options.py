@@ -156,6 +156,18 @@ class TestReceiveOrder:
         product = catalog.get_product(_products(order)[1])
         assert (product.quantity, product.location) == (40, 'Shelf Z')
 
+    def test_already_received_line_keeps_its_quantity_and_notes(self, catalog, order):
+        catalog.receive_order(VENDOR, ORDER, [{'purchase_id': _ids(order)[1]}],
+                              received_date='2026-11-10')
+
+        catalog.receive_order(VENDOR, ORDER, [
+            {'purchase_id': _ids(order)[1], 'quantity': 3, 'notes': 'late note'},
+        ])
+
+        line = catalog.get_order(VENDOR, ORDER)['lines'][1]
+        assert (line['quantity'], line['notes']) == (5, None)
+        assert catalog.get_product(_products(order)[1]).quantity == 15
+
     def test_count_wins_over_another_line_of_the_same_product(self, catalog, order):
         product_id = _products(order)[1]
         extra = catalog.add_order_lines(VENDOR, ORDER, [{'product': product_id, 'quantity': 7}])

@@ -83,6 +83,11 @@ from config import Config
 
 logger = logging.getLogger(__name__)
 
+# update_order's "leave this field as it is" (072). None already means "clear
+# it", which is what the web order edit form sends for a blank field; a JSON or
+# MCP edit that does not mention the date or reference must not touch them.
+KEEP = object()
+
 MAX_DESCRIPTION_LENGTH = 255
 MAX_CATEGORY_PATH_LENGTH = 512
 MAX_TAG_LENGTH = 64
@@ -2668,10 +2673,14 @@ class CatalogService:
             for index in sorted(range(len(options)), key=lambda i: options[i]['purchase_id']):
                 option = options[index]
                 purchase = found[option['purchase_id']]
-                if option['quantity'] is not None:
-                    purchase.quantity = option['quantity']
-                if option['notes'] is not _ABSENT:
-                    purchase.notes = option['notes']
+                # Amendments belong to the receipt: an already-received line is
+                # left exactly as it was, or its quantity would stop matching
+                # what its receipt added to the count.
+                if purchase.received_date is None:
+                    if option['quantity'] is not None:
+                        purchase.quantity = option['quantity']
+                    if option['notes'] is not _ABSENT:
+                        purchase.notes = option['notes']
                 product = session.query(Product).filter(
                     Product.id == purchase.product_id
                 ).first()
@@ -3063,8 +3072,8 @@ class CatalogService:
         vendor_name: str,
         order_number: str,
         new_order_number: Any,
-        order_date: Any = None,
-        order_reference: Any = None,
+        order_date: Any = KEEP,
+        order_reference: Any = KEEP,
         details: Any = None,
     ) -> int:
         """Correct an order's number, date and customer reference (061).
@@ -3086,7 +3095,9 @@ class CatalogService:
             order_number: Its number now.
             new_order_number: Its number after the edit. Required.
             order_date: The date ordered; blank clears it on every line.
+                :data:`KEEP`, the default, leaves every line's date alone.
             order_reference: The customer's reference; blank clears it.
+                :data:`KEEP`, the default, leaves every line's alone.
             details: Optional order-level data (see
                 :meth:`_validate_order_details`). Keys given are written, keys
                 absent are left alone; ``bundles``, when given, is the order's
@@ -3105,8 +3116,10 @@ class CatalogService:
         new_number = _clean(new_order_number)
         if not new_number:
             raise ValidationError("An order needs an order number", field='order_number')
-        ordered = _parse_datetime(order_date, 'order_date')
-        reference = _clean(order_reference)
+        keep_date = order_date is KEEP
+        keep_reference = order_reference is KEEP
+        ordered = None if keep_date else _parse_datetime(order_date, 'order_date')
+        reference = None if keep_reference else _clean(order_reference)
         validated_details = self._validate_order_details(details)
 
         with self._session() as session:
@@ -3128,30 +3141,16 @@ class CatalogService:
                 )
 
             for purchase in lines:
-                line_date = _keep_time_if_same_day(ordered, purchase.order_date)
-                self._validate_receipt_order(line_date, purchase.received_date)
-                purchase.order_date = line_date
-                purchase.order_reference = reference
+                if not keep_date:
+                    line_date = _keep_time_if_same_day(ordered, purchase.order_date)
+                    self._validate_receipt_order(line_date, purchase.received_date)
+                    purchase.order_date = line_date
+                if not keep_reference:
+                    purchase.order_reference = reference
                 purchase.supplier_order_reference = new_number
 
             if new_number != current:
-                # The order-level data follows the order (072 D1). Any row
-                # already under the new number has no lines -- that was just
-                # checked -- so it is an orphan and gives way.
-                stale = session.query(OrderDetails).filter(
-                    OrderDetails.vendor == vendor_name,
-                    OrderDetails.order_number == new_number,
-                ).first()
-                if stale is not None:
-                    session.delete(stale)
-                    session.flush()
-                row = session.query(OrderDetails).filter(
-                    OrderDetails.vendor == vendor_name,
-                    OrderDetails.order_number == current,
-                ).first()
-                if row is not None:
-                    row.order_number = new_number
-                session.flush()
+                self._rename_order_details(session, vendor_name, current, new_number)
             self._write_order_details(
                 session, vendor_name, new_number, validated_details, replace=True
             )
@@ -3161,6 +3160,31 @@ class CatalogService:
             + (f", now {new_number}" if new_number != current else '')
         )
         return len(lines)
+
+    def _rename_order_details(
+        self, session, vendor_name: str, old_number: str, new_number: str
+    ) -> None:
+        """Move an order's order-level data to its new number (072 D1).
+
+        Called once the order's lines carry the new number. Any row already
+        under the new number belongs to an order with no lines -- every caller
+        has just checked, or just moved those lines itself -- so it is an
+        orphan and gives way.
+        """
+        stale = session.query(OrderDetails).filter(
+            OrderDetails.vendor == vendor_name,
+            OrderDetails.order_number == new_number,
+        ).first()
+        if stale is not None:
+            session.delete(stale)
+            session.flush()
+        row = session.query(OrderDetails).filter(
+            OrderDetails.vendor == vendor_name,
+            OrderDetails.order_number == old_number,
+        ).first()
+        if row is not None:
+            row.order_number = new_number
+        session.flush()
 
     # -- Orders over the API (072) -----------------------------------------
     #
@@ -5076,6 +5100,20 @@ class CatalogService:
         for row in stale:
             row.supplier_order_reference = cleaned
         session.flush()
+        # The order-level data follows the order (072 D1), as update_order
+        # carries it -- unless lines are still filed under the old number, in
+        # which case it is still theirs, or the new number already has its
+        # own, which is not this method's to discard.
+        left_behind = session.query(Purchase.id).filter(
+            Purchase.vendor == MCMASTER_VENDOR,
+            Purchase.supplier_order_reference == previous,
+        ).first()
+        already_there = session.query(OrderDetails.id).filter(
+            OrderDetails.vendor == MCMASTER_VENDOR,
+            OrderDetails.order_number == cleaned,
+        ).first()
+        if previous and left_behind is None and already_there is None:
+            self._rename_order_details(session, MCMASTER_VENDOR, previous, cleaned)
         logger.info(
             f"McMaster order {order.order_id} was renamed from {previous!r} "
             f"to {cleaned!r}; {len(stale)} purchase(s) refiled"
