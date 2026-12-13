@@ -272,6 +272,9 @@ class TestColumnDefaults:
             ('purchases', 'last_modified'),
             ('product_identifiers', 'date_added'),
             ('product_attachments', 'created_at'),
+            # 072: order-level data, on the same utc_now defaults.
+            ('order_details', 'date_added'),
+            ('order_details', 'last_modified'),
         }
 
 
