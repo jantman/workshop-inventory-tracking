@@ -14,7 +14,7 @@ Orders are addressed by vendor and order number the way the order page is:
 |---|---|---|---|
 | GET | `/api/products/<id>/attachments` | | `{attachments: [Attachment]}` in display order; 404 unknown product |
 | GET | `/api/purchases/<id>/attachments` | | same, for a purchase |
-| POST | `/api/products/<id>/attachments` | multipart `file` (one or more), **or** JSON `{urls: [str], files: [{filename, content_base64, content_type?}]}` | 201 `{results: [EntryOutcome], attachments: [Attachment]}`; 400 when nothing stored and something refused, with `results` |
+| POST | `/api/products/<id>/attachments` | multipart `file` (one or more), **or** JSON `{urls: [str], files: [{filename, content_base64, content_type?}]}` | 201 `{results: [EntryOutcome], attachments: [Attachment]}` when anything stored; 400 when nothing stored and something refused, with `results`; 200 when every entry was a duplicate |
 | POST | `/api/purchases/<id>/attachments` | same | same |
 | PUT | `/api/products/<id>/attachments/order` | `{attachment_ids: [int]}` | `{attachments: [Attachment]}` |
 | PUT | `/api/purchases/<id>/attachments/order` | same | same |
@@ -40,8 +40,10 @@ ones, so the product page's upload script is unaffected.
 `listing_title?`, `listing_url?`, `notes?`.
 
 **details**: `{total?, shipping?, tax?, fees?, notes?, bundles?: [{label, price?}]}`. On
-PATCH and add-lines, a given key replaces that field; `bundles`, when given, replaces
-the set (removing one still referenced by a line is refused).
+PATCH, a given key replaces that field; `bundles`, when given, replaces the set
+(removing one still referenced by a line is refused). On add-lines, details merge:
+fields given are written, and each bundle given is added, or updates the price of the
+bundle with that label.
 
 **ReceiveLine**: `{purchase_id, quantity?, count?, location?, sub_location?, notes?}`.
 
@@ -67,10 +69,10 @@ PATCH order `order_number`, `order_date`, `order_reference`: as the web order ed
 |---|---|---|
 | POST | `/api/products/<id>/identifiers` | existing; now exempt |
 | DELETE | `/api/products/<id>/identifiers/<identifier_id>` | existing; now exempt |
-| POST | `/api/items/<ja_id>/photos` | existing multipart; now also JSON `{urls, files}` answering `{results, photos}` |
+| POST | `/api/items/<ja_id>/photos` | existing multipart; now also JSON `{urls, files}` answering `{results, photos}` (201 when anything stored, 400 when nothing; no dedupe) |
 | POST | `/api/scan` | existing; now exempt |
 | GET | `/api/tags/counts` | `{tags: [{name, count}]}` |
-| POST | `/api/tags/rename` | `{old_name, new_name}` → `rename_tag` report |
-| POST | `/api/categories/rename` | `{old_path, new_path}` → `rename_category` report |
+| POST | `/api/tags/rename` | `{old_name, new_name}` → `rename_tag` report fields (`from, to, merged, products`) at the top level |
+| POST | `/api/categories/rename` | `{old_path, new_path}` → `rename_category` report fields (`from, to, products, categories`) at the top level |
 | PATCH | `/api/inventory/<ja_id>/status` | existing; now through `set_item_active` |
 | POST | `/api/capture` | existing JSON path, unchanged |

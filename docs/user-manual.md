@@ -2310,9 +2310,14 @@ date, how many lines it has and how many are still outstanding. An order with
 nothing left outstanding is marked as complete, so a glance is enough to tell
 what is still arriving from what has landed.
 
-It is worked out from the purchases each time you open it. There is no separate
-record of an order anywhere in this application: an order *is* the purchases
-carrying its number, which is why the list cannot fall out of step with them.
+It is worked out from the purchases each time you open it: an order *is* the
+purchases carrying its number, which is why the list cannot fall out of step with
+them.
+
+An order recorded through the [REST API](#orders-purchases-and-attachments) or
+the MCP server can also carry order details (total, shipping, tax or duty, fees,
+notes) and bundles. When it has them, the order page shows them above the lines,
+and a Bundle column names each line's bundle.
 
 ### Receiving several lines, and printing their labels
 
@@ -3160,6 +3165,12 @@ request with the file in either a `file` or `photo` field. Returns
 `{success, photo, message}` on success; 400 on bad input; 500 on
 storage failure.
 
+It also takes a JSON body of URLs and inline files, the same as
+attachments (see [Attachments](#attachments) below), and answers
+`{results, photos}`. Item photos are not checked for duplicates, so each
+entry is stored or refused: 201 when anything was stored, 400 with
+`results` when nothing was.
+
 ### `GET /api/inventory/field-suggestions/<field>`
 
 Return distinct existing values currently recorded for a free-form
@@ -3315,6 +3326,162 @@ Node fields:
   taxonomy is unconfigured).
 - `500 Internal Server Error` — unexpected backend failure.
 
+### Orders, purchases and attachments
+
+These routes do in JSON what the order, purchase and attachment pages do,
+with the same validation. The [MCP Server](#mcp-server) tools call the same
+code. Like the rest of the API they need no CSRF token.
+
+Common rules:
+
+- Bodies are JSON objects. An unknown key is refused with 400, naming it.
+- Money is a decimal string in answers (`"12.50"`). Requests take a string or
+  a number.
+- Dates are `YYYY-MM-DD` (ISO 8601 date and time is also accepted).
+- A refusal is 400 with `{success: false, message, details: {field}}`. A
+  refused line names itself (`"Line 3: ..."`, field `lines[2].unit_price`).
+  Writes are all or nothing: a refused request changes nothing.
+- A missing order, product or purchase is 404.
+- Successful answers carry `success: true`. Creates answer 201.
+
+An order is addressed by its vendor and order number, as the order page is:
+`/api/orders/<vendor>/<order_number>`. The vendor may contain `/`.
+
+#### Order details and bundles
+
+Beyond its lines, an order can carry **order details**: a `total`,
+`shipping`, `tax` (tax or duty), `fees` and `notes`, all optional. A
+**bundle** is several lines bought for one price, such as a kit. The bundle
+and its price are listed in the order's details (`bundles: [{label, price}]`,
+labels unique within the order), and each line in it names the bundle in its
+`bundle_label`. A line in a bundle may leave `unit_price` blank. Every bundle
+must be named by at least one line, a line can only name a bundle of its own
+order, and a bundle that lines still name cannot be removed. The order page
+shows the details and bundles when an order has them.
+
+#### Shapes
+
+- **Line** (in a request): exactly one of `product` (internal code string, or
+  product ID number) or `new_product` (the fields `add_product` takes, to
+  create the product with the order); then `quantity`, `unit_price`, or the
+  pack fields `packs`, `pack_size`, `pack_price`; `line_number` (omitted
+  continues after the order's highest), `bundle_label`, `vendor_item_id`,
+  `listing_title`, `listing_url`, `notes`. All but the product are optional.
+- **details**: `{total, shipping, tax, fees, notes, bundles: [{label, price}]}`,
+  every key optional.
+- **ReceiveLine**: `{purchase_id, quantity, count, location, sub_location,
+  notes}`; only `purchase_id` is required. `quantity` is what arrived when it
+  differs from the order. `count` is the shelf count after the receipt: it sets
+  the product's count, dated now, and clears a low or out flag. `location` and
+  `sub_location` move the product. Two counts for one product are refused.
+- **OrderLine** (in an answer): `{purchase_id, line_number, product: {product_id,
+  code, description}, quantity, unit_price, pack_size, pack_price,
+  bundle_label, vendor, order_number, order_reference, vendor_item_id,
+  listing_title, listing_url, notes, order_date, received_date,
+  attachment_count}`.
+- **Order** (in an answer): `{vendor, order_number, order_date,
+  order_reference, line_count, outstanding_count, status, details, lines:
+  [OrderLine]}`. `status` is `open` or `complete`; `details` is null when the
+  order has none.
+- **ReceiveResult**: `{received, skipped, lines: [{purchase_id, received,
+  count_set, moved_to}], products}`. `skipped` counts lines that were already
+  received; they are not counted twice. `products` are the products touched.
+
+#### Orders
+
+| Method | Path | Body or query | Answer |
+|---|---|---|---|
+| GET | `/api/orders` | `?status=open\|complete&vendor=` (vendor ignores case) | `{orders: [{vendor, order_number, order_date, line_count, outstanding_count, status}]}`, most recent first; 400 for another status |
+| POST | `/api/orders` | `{vendor, order_number, order_date?, order_reference?, details?, lines}` | 201 `{order}`; 400 when the vendor already has that order number |
+| GET | `/api/orders/<vendor>/<order_number>` | | `{order}`; 404 when it has no lines |
+| PATCH | `/api/orders/<vendor>/<order_number>` | `{order_number?, order_date?, order_reference?, details?}` | `{order}` at its new number |
+| POST | `/api/orders/<vendor>/<order_number>/lines` | `{lines, details?}` | 201 `{order}`; 404 for an unknown order |
+| POST | `/api/orders/<vendor>/<order_number>/receive` | `{received_date?, lines?}` | ReceiveResult |
+
+- **PATCH** corrects every line at once, as **Edit Order** does. A field left
+  out stays as it is; `null` clears the date or reference. A new order number
+  another order from that vendor already uses is refused. In `details`, each
+  key given is written, and `bundles`, when given, replaces the whole set.
+- **Adding lines**: the new lines take the order's date and reference.
+  `details` merges: fields given are written, and each bundle given is added,
+  or updates the price of the bundle with that label.
+- **Receive**: without `lines`, every line is received as ordered. With
+  `lines`, every purchase must be on that order. A blank `received_date` means
+  now.
+
+#### Purchases and receiving
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| GET | `/api/products/<id>/purchases` | | `{purchases: [OrderLine]}`, oldest first |
+| POST | `/api/products/<id>/purchases` | the **Record a Purchase** fields (below) | 201 `{purchase}` |
+| GET | `/api/purchases/<id>` | | `{purchase}` |
+| PATCH | `/api/purchases/<id>` | fields to change (below) | `{purchase}` |
+| DELETE | `/api/purchases/<id>` | | `{success, attachments_deleted, product_id}` |
+| GET | `/api/purchases/outstanding` | | `{purchases: [OrderLine]}`, in the Outstanding Products order |
+| POST | `/api/purchases/receive` | `{received_date?, lines}` | ReceiveResult |
+
+- **Recording** takes `vendor`, `vendor_item_id`, `listing_title`,
+  `order_date`, `received_date`, `quantity`, `unit_price`, `packs`,
+  `pack_size`, `pack_price`, `order_reference`, `supplier_order_reference`
+  (the vendor's order number), `order_line_number` and `notes`. Give
+  `quantity` and `unit_price`, or the pack fields and they are worked out.
+- **Editing** takes the same fields except `packs`, plus `listing_url` and
+  `bundle_label`. A field left out or `null` stays as it is; `""` clears it.
+  Two purchases on one order cannot share a line number.
+- **Deleting** removes the purchase and its attachments. The product's count
+  is left alone.
+- **Receiving** takes purchases from any number of orders, with the
+  ReceiveLine options above.
+
+#### Attachments
+
+Attachments belong to a product or a purchase. Item photos (see
+`POST /api/items/<ja_id>/photos` above) take the same JSON body.
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| GET | `/api/products/<id>/attachments` | | `{attachments}` in display order |
+| GET | `/api/purchases/<id>/attachments` | | the same, for a purchase |
+| POST | `/api/products/<id>/attachments` | multipart, one or more `file` parts; or JSON `{urls?, files?}` | `{results, attachments}` (status below) |
+| POST | `/api/purchases/<id>/attachments` | the same | the same |
+| PUT | `/api/products/<id>/attachments/order` | `{attachment_ids}` | `{attachments}` |
+| PUT | `/api/purchases/<id>/attachments/order` | the same | the same |
+| DELETE | `/api/attachments/<attachment_id>` | | 204 |
+
+- **JSON uploads**: `urls` is a list of addresses the server fetches; `files`
+  is a list of `{filename, content_base64, content_type?}`. At least one entry
+  is required. Images (JPEG, PNG, WebP) and PDFs are accepted, up to 20 MB
+  each.
+- **Each entry is reported** in `results` as `{index, source, outcome,
+  reason?, stored?}`, where `outcome` is `stored`, `duplicate` (the same bytes
+  are already attached) or `refused` with its `reason`. One refused entry does
+  not stop the others.
+- **Status**: 201 when anything was stored; 400 with `results` and `error`
+  when nothing was stored and something was refused; 200 when every entry was
+  a duplicate.
+- **Attachment**: `{attachment_id, filename, content_type, size,
+  display_order, photo_id, url, download_url}`. A new attachment goes last.
+  The first is the primary one.
+- **Reordering** must name every attachment of that product or purchase
+  exactly once; the first becomes primary. The web UI has no control for
+  this.
+
+#### Other
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| GET | `/api/tags/counts` | | `{tags: [{name, count}]}` |
+| POST | `/api/tags/rename` | `{old_name, new_name}` | `{from, to, merged, products}`; when the new name exists the two tags are merged |
+| POST | `/api/categories/rename` | `{old_path, new_path}` | `{from, to, products, categories}`; sub-categories move too |
+| PATCH | `/api/inventory/<ja_id>/status` | `{active: true\|false}` | `{success, message, active}`; 404 for an unknown item |
+| POST | `/api/products/<id>/identifiers` | `{id_type, value, vendor?, override?}` | 201 `{identifier}`; 409 with `owning_product_id` when another product has it |
+| DELETE | `/api/products/<id>/identifiers/<identifier_id>` | | 204 |
+
+The rename answers carry the report fields at the top level, beside
+`success`. `products` counts the products changed and `categories` the
+category paths rewritten.
+
 ### Python client
 
 A standalone Python client lives at `app/api_client.py`. It depends
@@ -3374,8 +3541,10 @@ validate field names before issuing a request.
 
 The application serves a [Model Context Protocol](https://modelcontextprotocol.io/)
 (MCP) endpoint, so an AI assistant such as Claude can look up and change inventory
-items and products for you: "what 1/2" aluminum plate do I have?", "move JA000123
-and JA000124 to Rack B", "mark the M3 screws low". It is served by the same
+items, products, orders and attachments for you: "what 1/2" aluminum plate do I
+have?", "move JA000123 and JA000124 to Rack B", "mark the M3 screws low", "record
+this order and attach the datasheets", "the Mouser box came, there are 25 of each".
+It is served by the same
 application as the web UI, at `http://<host>:<port>/mcp`, and works on the same
 database.
 
@@ -3427,13 +3596,14 @@ localhost.
 | `shorten_item` | Record a cut to a shorter length; the JA ID stays, the previous row goes to history. |
 | `move_items` | Move items to a location and optional sub-location; reports each item that failed. |
 | `print_item_labels` | Print labels for one or more JA IDs. |
+| `set_item_active` | Mark an item active or inactive, as the item page's status toggle does. |
 
 **Products**
 
 | Tool | What it does |
 |---|---|
 | `search_products` | Search by text and identifiers (including internal codes), category, tag, stock state, specification or missing information. |
-| `get_product` | One product by internal code or product ID, with identifiers, quantity and its count age, flag and its age, and latest purchase. |
+| `get_product` | One product by internal code or product ID, with identifiers (each with its `identifier_id`), quantity and its count age, flag and its age, and latest purchase. |
 | `get_reorder_list` | Products below their reorder threshold or flagged low/out, and whether each is on order. |
 | `add_product` | Add a product; only the description is required. Returns its internal code. |
 | `edit_product` | Change only the fields given. |
@@ -3443,6 +3613,46 @@ localhost.
 | `set_product_stock_flag` | Flag low or out, or clear the flag. |
 | `move_products` | Move products by internal code to a location and optional sub-location. |
 | `print_product_labels` | Print product labels. |
+| `add_product_identifier` | Attach an identifier (part number, UPC, vendor item ID...). Refused when another product has it, naming that product. |
+| `remove_product_identifier` | Detach one identifier, by the `identifier_id` from `get_product`. |
+| `capture_listing` | Record an order for a vendor listing URL as an outstanding purchase, on the product its item ID names or a new one. When it looks like a duplicate it is refused with `details.assessment`; call again with `acknowledged_duplicate_of` or `attach_to`. |
+| `resolve_scan` | What a scanned or typed code is: a product, a captured order line to receive, an item, or unknown. |
+| `list_tags` | Every tag with how many products carry it. |
+| `rename_tag` | Rename a tag on every product; merges into the new name when it exists. |
+| `rename_category` | Rename a category path with its sub-categories, all or nothing. |
+
+**Orders and purchases**
+
+| Tool | What it does |
+|---|---|
+| `record_order` | Record a whole order in one step: its lines (existing products by code or ID, or new products created with it) and optional order details and bundles. All or nothing. Refused when the vendor already has that order number. |
+| `add_order_lines` | Add lines to an order already recorded. `details` merges: fields given are written, and each bundle given is added or updates the price of the bundle with that label. |
+| `list_orders` | Orders, most recent first, with line and outstanding counts; `status` `open` or `complete`, `vendor` ignoring case. |
+| `get_order` | One order with its details and every line. |
+| `edit_order` | Correct an order's number (`new_order_number`), date or reference on every line, or its details. `null` clears the date or reference; `bundles`, when given, replaces the whole set. |
+| `receive_order` | Receive an order, or chosen lines of it. Each line can set the shelf count and move the product. Without `lines`, every line is received as ordered. Lines already received are skipped. |
+| `receive_purchases` | Receive purchases from any number of orders at once, with the same per-line options. |
+| `list_outstanding_purchases` | Purchases not yet received, lines of one order together, oldest order first. |
+| `list_purchases` | Every purchase of one product, oldest first. |
+| `record_purchase` | Record one purchase of a product, as **Record a Purchase** does. `order_number` and `line_number` place it on an order. |
+| `edit_purchase` | Correct one purchase. Only the fields given change; `""` or `null` clears one. Takes `order_number`, `line_number` and `bundle_label`. |
+| `delete_purchase` | Remove a purchase recorded in error, with its attachments. The product's count is left alone. |
+
+**Attachments and photos**
+
+| Tool | What it does |
+|---|---|
+| `add_attachments` | Attach files to a product (`code` or `product_id`) or a purchase (`purchase_id`), from `urls` the server fetches and/or `files` sent as base64. Each entry is reported stored, duplicate or refused with its reason. |
+| `list_attachments` | A product's or purchase's attachments in display order; the first is primary. |
+| `delete_attachment` | Remove one attachment by `attachment_id`. |
+| `reorder_attachments` | Set the display order; `attachment_ids` must name every attachment once, and the first becomes primary. |
+| `add_item_photos` | Add photos (or PDFs) to an item by JA ID, from URLs or base64 files. |
+| `list_item_photos` | An item's photos in display order, each with its `item_photo_id`. |
+| `delete_item_photo` | Remove one photo from an item, by `item_photo_id`. |
+| `copy_item_photos` | Copy every photo of one item to other JA IDs; reports each target. |
+
+`add_attachments` and `add_item_photos` fail as a whole only when nothing was stored
+and something was refused; the per-entry `results` are then in the error's details.
 
 **Reference lookups**
 
@@ -3456,14 +3666,45 @@ used within one location) and `list_product_categories`.
   code (the `WIT…` code on the label) or numeric product ID.
 - Measurements are inches (weight in pounds). Tools accept `"1/2"`, `"1 1/4"`,
   `"0.375"` or a number, and return exact decimal strings.
-- Search tools return 50 results by default (`limit` up to 200, `offset` for the
-  next page) and say whether more remain.
+- Money is returned as a decimal string (`"12.50"`) and accepted as a string or a
+  number. Dates are `YYYY-MM-DD`.
+- Orders are addressed by `vendor` and `order_number`; purchases (order lines) by
+  `purchase_id`. Line, details and receive-line arguments are those of the
+  [REST API](#orders-purchases-and-attachments).
+- Search and list tools return 50 results by default (`limit` up to 200, `offset`
+  for the next page) and say whether more remain.
+
+### Example: an order from start to finish
+
+"I ordered three new resistor kits and more M3 screws from Mouser, order
+12345678. Here are the datasheets. The box came; there are 25 screws on the shelf
+now, and the kits go in Drawer 4." Claude would:
+
+1. `search_products` for the screws, to find the product that already exists.
+2. `record_order` with vendor `Mouser`, order number `12345678`, the total and
+   shipping in `details`, one line naming the screws by `product`, and three lines
+   with `new_product` for the kits. The three new products are created with the
+   order.
+3. `add_attachments` for each kit's product, with the datasheet URLs.
+4. `receive_order` with a line per `purchase_id` from step 2: `count: 25` on the
+   screws, and `location: "Drawer 4"` on the kits.
+
+`get_order` then shows the order complete, and `get_product` shows the screws
+counted today.
 
 ### Not offered
 
-Deleting items or products, photos and attachments, orders and purchases
-(capturing, receiving, editing), exports, and materials or category
-administration are not available as tools. Use the web UI for those.
+These stay in the web UI:
+
+- Capturing a DigiKey order by sales order number, and the review steps of
+  McMaster-Carr and Amazon order capture.
+- Deleting items or products.
+- Exports.
+- Materials administration.
+- The handheld screens.
+
+Reordering attachments works the other way round: it is available through the API
+and MCP only, with no control in the web UI.
 
 ### Security
 

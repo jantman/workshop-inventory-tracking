@@ -70,7 +70,7 @@ only.
 - [ ] T029 Show order-level data and bundles on `app/templates/product/order.html` (details card; bundle column), data from `get_order` in `order_detail` route
 - [ ] T030 e2e `tests/e2e/test_order_details_072.py`: order with details and bundle shows them; product page shows attachments in reordered order (seeded via API)
 - [ ] T031 Regenerate screenshots (`nox -s screenshots_headless`), keep only those affected, `nox -s screenshots_verify`
-- [ ] T032 Docs: `docs/user-manual.md` REST API endpoints, MCP tools tables, "Not offered" list (DigiKey capture stays UI-only), README REST/MCP bullets; American spelling check
+- [X] T032 Docs: `docs/user-manual.md` REST API endpoints, MCP tools tables, "Not offered" list (DigiKey capture stays UI-only), README REST/MCP bullets; American spelling check
 - [ ] T033 `nox -s tests` and `nox -s e2e` (detached) pass
 
 ## Dependencies
