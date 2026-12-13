@@ -20,6 +20,7 @@ from app.mcp.tools import ToolError, integer, schema, string, tool
 from app.photo_service import PhotoService
 from app.product.routes import _get_catalog_service, _get_storage_backend
 from app.services.listing_images import add_files
+from app.utils.file_intake import outcome_json
 from app.utils.json_ready import attachment_json
 
 OWNER_PROPERTIES = {
@@ -72,12 +73,7 @@ def _entries(args: dict) -> list[dict]:
 def _intake(args: dict, store: Callable[..., Any], shape: Callable[[Any], dict],
             key: str) -> list[dict]:
     """Run ``add_files`` and shape each stored row as ``key``; refuse a total failure."""
-    results = []
-    for outcome in add_files(_entries(args), store):
-        stored = outcome.pop('stored', None)
-        if stored is not None:
-            outcome[key] = shape(stored)
-        results.append(outcome)
+    results = [outcome_json(o, shape, key) for o in add_files(_entries(args), store)]
     outcomes = {r['outcome'] for r in results}
     if 'stored' not in outcomes and 'refused' in outcomes:
         raise ToolError('No files were stored', details={'results': results})

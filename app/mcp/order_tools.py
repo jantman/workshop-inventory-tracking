@@ -60,7 +60,8 @@ def _money(description: str, nullable: bool = False) -> dict:
 
 
 def _date(description: str) -> dict:
-    return string(f'{description} YYYY-MM-DD (or ISO 8601 date and time).')
+    return string(f'{description} YYYY-MM-DD (or ISO 8601 date and time; one with an offset '
+                  f'is converted to local time).')
 
 
 # --------------------------------------------------------------------------
@@ -74,11 +75,11 @@ LINE = schema({
     'new_product': {**NEW_PRODUCT_SCHEMA,
                     'description': 'A product to create with the order, as add_product takes '
                                    'it. Give this or product.'},
-    'quantity': integer('Items brought in.', minimum=0),
+    'quantity': integer('Items brought in.', minimum=1),
     'unit_price': _money('Price of one item; blank for a line in a bundle.'),
-    'packs': integer('Packs bought.', minimum=1),
+    'packs': integer('Packs bought; needs pack_size 2 or more.', minimum=1),
     'pack_size': integer('Units in one pack.', minimum=1),
-    'pack_price': _money('Paid for one pack.'),
+    'pack_price': _money('Paid for one pack; needs pack_size 2 or more.'),
     'line_number': integer('Line number on the order; omitted continues after the highest.',
                            minimum=1),
     'bundle_label': string('The bundle (from details.bundles) this line was priced in.'),
@@ -109,12 +110,13 @@ DETAILS_PROPERTY = {**DETAILS, 'description': 'Order-level data: totals, notes, 
 
 RECEIVE_LINE = schema({
     'purchase_id': integer('The purchase (order line) to receive.'),
-    'quantity': integer('How many arrived, when not as ordered.', minimum=0),
+    'quantity': integer('How many arrived, when not as ordered. Refused on a line already '
+                        'received.', minimum=1),
     'count': integer('Shelf count after the receipt; sets the product\'s count, dated now.',
                      minimum=0),
     'location': string('Move the product here.'),
     'sub_location': string('With location: the bin or drawer.'),
-    'notes': string('Notes recorded on the purchase.'),
+    'notes': string('Notes recorded on the purchase. Refused on a line already received.'),
 }, required=('purchase_id',))
 
 RECEIVE_LINES = {'type': 'array', 'minItems': 1, 'items': RECEIVE_LINE,
@@ -388,11 +390,12 @@ _PURCHASE_FIELDS = {
         **PRODUCT_REF_PROPERTIES,
         'vendor': string('Who it came from.'),
         **_PURCHASE_FIELDS,
-        'quantity': integer('Items brought in.', minimum=0),
+        'quantity': integer('Items brought in.', minimum=1),
         'unit_price': _money('Price of one item.'),
-        'packs': integer('Packs bought; blank means one.', minimum=1),
+        'packs': integer('Packs bought; blank means one. More than one needs pack_size 2 '
+                         'or more.', minimum=1),
         'pack_size': integer('Units in one pack.', minimum=1),
-        'pack_price': _money('Paid for one pack.'),
+        'pack_price': _money('Paid for one pack; needs pack_size 2 or more.'),
         'line_number': integer('Line number on its order (needs order_number).', minimum=1),
     }, required=('vendor',)),
     read_only=False,
@@ -419,12 +422,19 @@ def _nullable(prop: dict) -> dict:
     description=(
         'Correct one purchase in place. Only the fields given change; "" or null clears '
         'one. Moving it to another order_number keeps it unless that order already uses '
-        'its line_number.'
+        'its line_number. Editing never changes the product\'s count. Clearing '
+        'received_date marks the purchase outstanding but does not take its quantity back '
+        'off the count, so receiving it again adds the quantity a second time; to fix a '
+        'receipt date, set the new date instead.'
     ),
     input_schema=schema({
         'purchase_id': integer('The purchase to edit.'),
         'vendor': string('Who it came from.'),
         **{name: _nullable(prop) for name, prop in _PURCHASE_FIELDS.items()},
+        'received_date': _nullable(_date(
+            'When it arrived; omitted leaves it as it is, null or "" marks it outstanding '
+            'again (see the warning above about receiving it a second time).'
+        )),
         'quantity': {'type': ['integer', 'string', 'null'], 'description': 'Items brought in.'},
         'unit_price': _money('Price of one item.', nullable=True),
         'pack_size': {'type': ['integer', 'string', 'null'], 'description': 'Units in one pack.'},

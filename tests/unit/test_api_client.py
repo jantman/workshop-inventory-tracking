@@ -6,6 +6,7 @@ without depending on any of the application's runtime modules.
 
 from __future__ import annotations
 
+import base64
 import json
 from unittest.mock import MagicMock
 
@@ -218,16 +219,24 @@ class TestCreateItem:
         assert session.post.call_args.kwargs['timeout'] == 5.0
 
 
+def _stored(photo: dict) -> dict:
+    """The JSON photo route's answer for one stored entry."""
+    return {'success': True, 'photos': [photo],
+            'results': [{'index': 0, 'source': 'x', 'outcome': 'stored', 'photo': photo}]}
+
+
+def _sent_file(session) -> dict:
+    files = session.post.call_args.kwargs['json']['files']
+    assert len(files) == 1
+    return files[0]
+
+
 class TestUploadPhoto:
     def test_success_from_file_path(self, client, session, tmp_path):
         photo_path = tmp_path / 'sample.jpg'
         photo_path.write_bytes(b'\xff\xd8\xff\xe0fake-jpeg-data')
 
-        session.post.return_value = _mock_response(200, {
-            'success': True,
-            'photo': {'id': 42, 'filename': 'sample.jpg'},
-            'message': 'Photo sample.jpg uploaded successfully',
-        })
+        session.post.return_value = _mock_response(201, _stored({'id': 42, 'filename': 'sample.jpg'}))
 
         result = client.upload_photo('JA000001', file_path=str(photo_path))
 
@@ -235,22 +244,18 @@ class TestUploadPhoto:
         assert result.success is True
         assert result.photo == {'id': 42, 'filename': 'sample.jpg'}
         assert result.errors == []
-        assert result.http_status == 200
+        assert result.http_status == 201
 
         call_args = session.post.call_args
         assert call_args.args[0] == 'http://example.test/api/items/JA000001/photos'
-        files = call_args.kwargs['files']
-        assert 'file' in files
-        sent_filename, sent_data, sent_content_type = files['file']
-        assert sent_filename == 'sample.jpg'
-        assert sent_data == b'\xff\xd8\xff\xe0fake-jpeg-data'
-        assert sent_content_type == 'image/jpeg'
+        assert 'files' not in call_args.kwargs  # JSON, not multipart: no CSRF token needed
+        sent = _sent_file(session)
+        assert sent['filename'] == 'sample.jpg'
+        assert base64.b64decode(sent['content_base64']) == b'\xff\xd8\xff\xe0fake-jpeg-data'
+        assert sent['content_type'] == 'image/jpeg'
 
     def test_success_from_file_data(self, client, session):
-        session.post.return_value = _mock_response(200, {
-            'success': True,
-            'photo': {'id': 7},
-        })
+        session.post.return_value = _mock_response(201, _stored({'id': 7}))
 
         result = client.upload_photo(
             'JA000001',
@@ -259,14 +264,14 @@ class TestUploadPhoto:
         )
 
         assert result.success is True
-        files = session.post.call_args.kwargs['files']
-        sent_filename, sent_data, sent_content_type = files['file']
-        assert sent_filename == 'manual.png'
-        assert sent_data == b'PNG-bytes'
-        assert sent_content_type == 'image/png'
+        assert result.photo == {'id': 7}
+        sent = _sent_file(session)
+        assert sent['filename'] == 'manual.png'
+        assert base64.b64decode(sent['content_base64']) == b'PNG-bytes'
+        assert sent['content_type'] == 'image/png'
 
     def test_explicit_content_type_overrides_guess(self, client, session):
-        session.post.return_value = _mock_response(200, {'success': True, 'photo': {}})
+        session.post.return_value = _mock_response(201, _stored({}))
 
         client.upload_photo(
             'JA000001',
@@ -275,16 +280,14 @@ class TestUploadPhoto:
             content_type='application/x-custom',
         )
 
-        files = session.post.call_args.kwargs['files']
-        assert files['file'][2] == 'application/x-custom'
+        assert _sent_file(session)['content_type'] == 'application/x-custom'
 
     def test_unknown_extension_defaults_to_octet_stream(self, client, session):
-        session.post.return_value = _mock_response(200, {'success': True, 'photo': {}})
+        session.post.return_value = _mock_response(201, _stored({}))
 
         client.upload_photo('JA000001', file_data=b'x', filename='no-ext')
 
-        files = session.post.call_args.kwargs['files']
-        assert files['file'][2] == 'application/octet-stream'
+        assert _sent_file(session)['content_type'] == 'application/octet-stream'
 
     def test_neither_path_nor_data_raises(self, client):
         with pytest.raises(ValueError, match='file_path or file_data'):
@@ -300,29 +303,42 @@ class TestUploadPhoto:
         with pytest.raises(ValueError, match='filename is required'):
             client.upload_photo('JA000001', file_data=b'data')
 
-    def test_failure_response_normalized(self, client, session):
+    def test_refused_entry_reports_its_reason(self, client, session):
         session.post.return_value = _mock_response(400, {
             'success': False,
-            'error': 'No file provided',
+            'error': 'Unsupported file type',
+            'photos': [],
+            'results': [{'index': 0, 'source': 'x.jpg', 'outcome': 'refused',
+                         'reason': 'Unsupported file type: text/plain'}],
         })
 
         result = client.upload_photo('JA000001', file_data=b'x', filename='x.jpg')
 
         assert result.success is False
+        assert result.photo is None
         assert result.http_status == 400
         assert len(result.errors) == 1
         assert result.errors[0]['ja_id'] == 'JA000001'
-        assert 'No file provided' in result.errors[0]['message']
+        assert result.errors[0]['message'] == 'Unsupported file type: text/plain'
 
-    def test_http_error_always_reports_failure_even_if_body_claims_success(self, client, session):
-        session.post.return_value = _mock_response(500, {
-            'success': True,
-            'photo': {'id': 1},
+    def test_failure_without_results_uses_the_error(self, client, session):
+        session.post.return_value = _mock_response(400, {
+            'success': False,
+            'error': 'Request body must be a JSON object',
         })
 
         result = client.upload_photo('JA000001', file_data=b'x', filename='x.jpg')
 
         assert result.success is False
+        assert 'JSON object' in result.errors[0]['message']
+
+    def test_http_error_always_reports_failure_even_if_body_claims_success(self, client, session):
+        session.post.return_value = _mock_response(500, _stored({'id': 1}))
+
+        result = client.upload_photo('JA000001', file_data=b'x', filename='x.jpg')
+
+        assert result.success is False
+        assert result.photo is None
         assert result.http_status == 500
         assert len(result.errors) >= 1
 

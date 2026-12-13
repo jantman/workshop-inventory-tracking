@@ -2985,6 +2985,11 @@ def upload_photo(ja_id):
     """
     if request.is_json:
         return _add_item_photos_json(ja_id)
+    # The route is exempt for its JSON callers; the browser's multipart upload
+    # carries the token and must still be checked (outside the try below,
+    # which would turn the CSRF refusal into a 500).
+    if current_app.config.get('WTF_CSRF_ENABLED', True):
+        csrf.protect()
     try:
         from app.photo_service import PhotoService
         
@@ -3053,7 +3058,7 @@ def _add_item_photos_json(ja_id: str):
     with PhotoService(_get_storage_backend()) as photo_service:
         outcomes = add_files(entries, partial(photo_service.upload_photo, ja_id))
         answer = {
-            'results': [outcome_json(o, lambda photo: photo.to_dict()) for o in outcomes],
+            'results': [outcome_json(o, lambda photo: photo.to_dict(), 'photo') for o in outcomes],
             'photos': [photo.to_dict() for photo in photo_service.get_photos(ja_id)],
         }
 

@@ -156,17 +156,33 @@ class TestReceiveOrder:
         product = catalog.get_product(_products(order)[1])
         assert (product.quantity, product.location) == (40, 'Shelf Z')
 
-    def test_already_received_line_keeps_its_quantity_and_notes(self, catalog, order):
+    @pytest.mark.parametrize('field, value', [('quantity', 3), ('notes', 'late note')])
+    def test_amending_an_already_received_line_is_refused(self, catalog, order, field, value):
+        catalog.receive_order(VENDOR, ORDER, [{'purchase_id': _ids(order)[1]}],
+                              received_date='2026-11-10')
+        before = _snapshot(catalog, order)
+
+        with pytest.raises(ValidationError) as refusal:
+            catalog.receive_order(VENDOR, ORDER, [
+                {'purchase_id': _ids(order)[0]},
+                {'purchase_id': _ids(order)[1], field: value},
+            ])
+
+        assert refusal.value.message.startswith('Line 2: ')
+        assert 'already received' in refusal.value.message
+        assert refusal.value.field == f'lines[1].{field}'
+        assert _snapshot(catalog, order) == before
+
+    def test_count_and_move_on_an_already_received_line_still_apply(self, catalog, order):
         catalog.receive_order(VENDOR, ORDER, [{'purchase_id': _ids(order)[1]}],
                               received_date='2026-11-10')
 
         catalog.receive_order(VENDOR, ORDER, [
-            {'purchase_id': _ids(order)[1], 'quantity': 3, 'notes': 'late note'},
+            {'purchase_id': _ids(order)[1], 'count': 40, 'location': 'Shelf Z'},
         ])
 
-        line = catalog.get_order(VENDOR, ORDER)['lines'][1]
-        assert (line['quantity'], line['notes']) == (5, None)
-        assert catalog.get_product(_products(order)[1]).quantity == 15
+        product = catalog.get_product(_products(order)[1])
+        assert (product.quantity, product.location) == (40, 'Shelf Z')
 
     def test_count_wins_over_another_line_of_the_same_product(self, catalog, order):
         product_id = _products(order)[1]
@@ -309,3 +325,49 @@ class TestWebPagesUnchanged:
         with pytest.raises(ValidationError) as refusal:
             catalog.receive_purchases(['x'])
         assert refusal.value.message == 'Not a purchase id'
+
+
+class TestReceiveIsAtomicMidWrite:
+    """D3 / FR-026: a failure *during* the writes, not only in validate-first,
+    leaves every line as it was. Every other refusal here fires before the
+    first write, so without this a commit per line would go unnoticed."""
+
+    def test_a_failure_on_the_second_receipt_undoes_the_first(self, catalog, order):
+        from unittest.mock import patch
+
+        before = _snapshot(catalog, order)
+        real = CatalogService._apply_receipt
+        calls = []
+
+        def second_one_fails(self, purchase, product, received):
+            calls.append(purchase.id)
+            if len(calls) == 2:
+                raise RuntimeError('disk fell off')
+            return real(self, purchase, product, received)
+
+        with patch.object(CatalogService, '_apply_receipt', second_one_fails):
+            with pytest.raises(RuntimeError):
+                catalog.receive_order(VENDOR, ORDER, [
+                    {'purchase_id': _ids(order)[1], 'count': 99, 'location': 'Shelf Q'},
+                    {'purchase_id': _ids(order)[3]},
+                ])
+
+        assert len(calls) == 2
+        assert _snapshot(catalog, order) == before
+
+
+class TestReceivedDateWithAnOffset:
+    """Stored dates are the operator's local wall clock, naive (app/utils/clock.py)."""
+
+    @pytest.mark.parametrize('text', ['2026-11-10T14:30:00Z', '2026-11-10T16:30:00+02:00'])
+    def test_converted_to_local_naive(self, catalog, order, text):
+        from datetime import timezone
+
+        catalog.receive_order(VENDOR, ORDER, [{'purchase_id': _ids(order)[0]}],
+                              received_date=text)
+
+        stored = catalog.get_order(VENDOR, ORDER)['lines'][0]['received_date']
+        expected = datetime(2026, 11, 10, 14, 30, tzinfo=timezone.utc).astimezone().replace(
+            tzinfo=None)
+        assert stored == expected
+        assert stored.tzinfo is None

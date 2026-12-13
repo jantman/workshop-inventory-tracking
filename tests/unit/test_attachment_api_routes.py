@@ -110,7 +110,8 @@ class TestMultipartUpload:
         assert body['success'] is True
         assert body['attachment']['id'] == body['attachments'][0]['attachment_id']
         assert body['results'][0]['outcome'] == 'stored'
-        assert body['results'][0]['stored']['filename'] == 'datasheet.png'
+        assert body['results'][0]['attachment']['filename'] == 'datasheet.png'
+        assert 'stored' not in body['results'][0]
         assert body['attachments'][0]['url'] == f"/api/photos/{body['attachments'][0]['photo_id']}"
 
     def test_several_files(self, client, product):
@@ -256,6 +257,8 @@ class TestItemPhotosJson:
         body = response.get_json()
         assert [r['outcome'] for r in body['results']] == ['stored', 'stored']
         assert len(body['photos']) == 2
+        # data-model.md EntryOutcome: a stored item photo is under ``photo``.
+        assert all('photo' in r and 'stored' not in r for r in body['results'])
 
     def test_unknown_item_is_400_with_results(self, client):
         response = client.post('/api/items/JA999999/photos', json={

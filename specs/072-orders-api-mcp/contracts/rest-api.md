@@ -5,6 +5,14 @@ Every route below is JSON, under `/api/`, and `@csrf.exempt`. Shapes are
 `ValidationError` (`message`, `details.field`), 404 for `ItemNotFoundError`. Successful
 writes answer `{"success": true, ...}`; creates answer 201.
 
+Being exempt, a JSON write refuses any request that is not `application/json`, an
+empty body included (400), since a cross-site page can send a form or `text/plain`
+body without a preflight. The attachment and item-photo uploads' multipart branch is
+the web pages' and is still CSRF-checked. Whole-number inputs refuse JSON booleans and
+numbers with a fraction rather than truncating them. A date-time with an offset is
+converted to local time. An order number cannot contain `/` (it could never be
+addressed again).
+
 Orders are addressed by vendor and order number the way the order page is:
 `/api/orders/<path:vendor>/<order_number>`.
 
@@ -37,7 +45,8 @@ ones, so the product page's upload script is unaffected.
 **Line**: exactly one of `product` (internal code string or product id int) or
 `new_product` (the `add_product` fields); `quantity?`, `unit_price?`, `packs?`,
 `pack_size?`, `pack_price?`, `line_number?`, `bundle_label?`, `vendor_item_id?`,
-`listing_title?`, `listing_url?`, `notes?`.
+`listing_title?`, `listing_url?`, `notes?`. `packs` above one, or `pack_price`,
+needs `pack_size` 2 or more.
 
 **details**: `{total?, shipping?, tax?, fees?, notes?, bundles?: [{label, price?}]}`. On
 PATCH, a given key replaces that field; `bundles`, when given, replaces the set
@@ -46,6 +55,7 @@ fields given are written, and each bundle given is added, or updates the price o
 bundle with that label.
 
 **ReceiveLine**: `{purchase_id, quantity?, count?, location?, sub_location?, notes?}`.
+`quantity` and `notes` on a line already received are refused, addressed to the line.
 
 PATCH order `order_number`, `order_date`, `order_reference`: as the web order edit page
 (`update_order`); `order_number` defaults to the current one. Omitting `order_date` /
@@ -68,7 +78,7 @@ PATCH order `order_number`, `order_date`, `order_reference`: as the web order ed
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/api/products/<id>/identifiers` | existing; now exempt |
-| DELETE | `/api/products/<id>/identifiers/<identifier_id>` | existing; now exempt |
+| DELETE | `/api/products/<id>/identifiers/<identifier_id>` | existing; now exempt; 400 for an `INTERNAL` identifier |
 | POST | `/api/items/<ja_id>/photos` | existing multipart; now also JSON `{urls, files}` answering `{results, photos}` (201 when anything stored, 400 when nothing; no dedupe) |
 | POST | `/api/scan` | existing; now exempt |
 | GET | `/api/tags/counts` | `{tags: [{name, count}]}` |

@@ -123,6 +123,48 @@ class TestMessages:
 
 
 @pytest.mark.unit
+class TestCrossSiteRequestsRefused:
+    """With CSRF exempt, content type and Origin keep a web page from calling tools."""
+
+    BODY = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                       'params': {'name': 'list_tags', 'arguments': {}}})
+
+    @pytest.mark.parametrize('content_type', ['text/plain', 'application/x-www-form-urlencoded',
+                                              None])
+    def test_a_non_json_body_is_refused(self, client, content_type):
+        kwargs = {'content_type': content_type} if content_type else {}
+        response = client.post('/mcp', data=self.BODY, **kwargs)
+        assert response.status_code == 415
+        assert 'result' not in response.get_json()
+
+    def test_a_foreign_origin_is_refused(self, client):
+        response = client.post('/mcp', data=self.BODY, content_type='application/json',
+                               headers={'Origin': 'https://evil.example'})
+        assert response.status_code == 403
+        assert 'result' not in response.get_json()
+
+    def test_a_tool_call_from_a_foreign_origin_changes_nothing(self, client, test_storage):
+        from app.catalog_service import CatalogService
+        catalog = CatalogService(test_storage)
+        product = catalog.create_product(description='Widget')
+        purchase = catalog.record_purchase(product.id, 'Store', quantity=1)
+        body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                           'params': {'name': 'delete_purchase',
+                                      'arguments': {'purchase_id': purchase.id}}})
+        for headers, content_type in (({'Origin': 'http://evil.example'}, 'application/json'),
+                                      ({}, 'text/plain')):
+            client.post('/mcp', data=body, content_type=content_type, headers=headers)
+        assert catalog.get_purchase(purchase.id) is not None
+
+    def test_its_own_origin_is_allowed(self, client):
+        response = rpc(client, 'ping', headers={'Origin': 'http://localhost'})
+        assert response.status_code == 200
+
+    def test_no_origin_is_allowed(self, client):
+        assert rpc(client, 'ping').status_code == 200
+
+
+@pytest.mark.unit
 class TestToolsList:
     def test_lists_every_contract_tool(self, client):
         tools = rpc(client, 'tools/list').get_json()['result']['tools']

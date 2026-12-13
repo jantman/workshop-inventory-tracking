@@ -592,6 +592,26 @@ class TestRecapture:
             Decimal('42.00'))
         assert catalog.get_order_details(MCMASTER_VENDOR, 'MISC-AND-GRINDER') is None
 
+    def test_a_rename_onto_a_name_with_details_drops_the_old_ones(self, catalog, order):
+        """The new name keeps its own order-level data, and the old name's, with
+        no lines left, does not linger to be inherited by a later order of that
+        name (McMaster names recur yearly)."""
+        from app.database import OrderDetails
+
+        catalog.capture_mcmaster_order(order, include_all(order))
+        catalog.update_order(MCMASTER_VENDOR, 'MISC-AND-GRINDER', 'MISC-AND-GRINDER',
+                             details={'total': '42.00'})
+        with catalog._session() as session:
+            session.add(OrderDetails(vendor=MCMASTER_VENDOR, order_number='GRINDER-AND-MISC',
+                                     total=Decimal('7.00')))
+        renamed = build_order(order_number='GRINDER-AND-MISC')
+
+        catalog.capture_mcmaster_order(renamed, include_all(renamed))
+
+        assert catalog.get_order(MCMASTER_VENDOR, 'GRINDER-AND-MISC')['details']['total'] == (
+            Decimal('7.00'))
+        assert catalog.get_order_details(MCMASTER_VENDOR, 'MISC-AND-GRINDER') is None
+
     def test_a_rename_that_also_adds_a_line_keeps_the_order_whole(
             self, catalog, order):
         """Without the refile this split one order across two names, with no

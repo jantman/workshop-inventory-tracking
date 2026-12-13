@@ -77,6 +77,7 @@ from .utils import internal_id as internal_id_utils
 from .utils import catalog_taxonomy
 from .utils.batch_move import destination
 from .utils.clock import local_now, utc_now
+from .utils.numbers import whole_number
 from .utils.scan_router import classify
 from .utils.sql import escape_like as _escape_like
 from config import Config
@@ -1389,6 +1390,13 @@ class CatalogService:
             ).first()
             if identifier is None:
                 return False
+            if identifier.id_type == IdentifierType.INTERNAL.value:
+                # The label code is printed on the product's label; nothing can
+                # add it back, and without it the label scans as "create".
+                raise ValidationError(
+                    "A product's internal code cannot be removed",
+                    field='identifier_id', value=str(identifier_id)
+                )
 
             session.delete(identifier)
             return True
@@ -1481,6 +1489,7 @@ class CatalogService:
             ValidationError: If a field fails validation.
         """
         line_number = self._validate_order_line_number(order_line_number)
+        _refuse_slash_in_order_number(_clean(supplier_order_reference), 'supplier_order_reference')
         columns = self._purchase_columns(
             vendor=vendor,
             vendor_item_id=vendor_item_id,
@@ -1593,14 +1602,35 @@ class CatalogService:
             :meth:`_purchase_columns`.
 
         Raises:
-            ValidationError: If a field fails validation.
+            ValidationError: If a field fails validation, or the quantity or
+                unit price is left to the pack fields without a pack size of 2
+                or more -- which would otherwise record neither, in silence.
         """
         pack_count = self._validate_pack_size(pack_size)
         paid_per_pack = self._validate_price(pack_price, field='pack_price')
+        count = self._validate_purchase_quantity(quantity)
+        price = self._validate_price(unit_price)
+        if pack_count < 2:
+            # A pack of one is no pack (046 FR-031): beside a typed quantity
+            # and price the pack fields change nothing, and one pack is the
+            # Record a Purchase form's default. Only a value the pack would
+            # have had to supply is a question.
+            if count is None:
+                try:
+                    bought = self._validate_purchase_quantity(packs)
+                except ValidationError as exc:
+                    raise ValidationError(str(exc), field='packs') from exc
+                if bought is not None and bought != 1:
+                    raise ValidationError(
+                        "Packs bought needs a pack size of 2 or more",
+                        field='packs',
+                    )
+            if price is None and paid_per_pack is not None:
+                raise ValidationError(
+                    "A pack price needs a pack size of 2 or more", field='pack_price'
+                )
         count, price = self._apply_pack(
-            self._validate_purchase_quantity(quantity),
-            self._validate_price(unit_price),
-            packs, pack_count, paid_per_pack,
+            count, price, packs, pack_count, paid_per_pack,
         )
         return {
             'quantity': count,
@@ -2567,7 +2597,9 @@ class CatalogService:
         In order: amend quantity and notes; :meth:`_apply_receipt` (unchanged:
         an already-received line is a no-op and is not counted twice); then
         counts; then moves. Counts and moves apply to an already-received line
-        too -- the operator is stating what is on the shelf now.
+        too -- the operator is stating what is on the shelf now. Quantity and
+        notes on an already-received line are refused: they belong to the
+        receipt, which has already happened.
 
         Args:
             lines: The receipt lines.
@@ -2649,6 +2681,21 @@ class CatalogService:
                         self._validate_receipt_order(purchase.order_date, received)
                     except ValidationError as refusal:
                         raise refuse(index, refusal)
+                else:
+                    # Amendments belong to the receipt; an already-received
+                    # line's quantity must keep matching what it added to the
+                    # count. Refused rather than dropped, so the caller knows.
+                    for field, given in (
+                        ('quantity', option['quantity'] is not None),
+                        ('notes', option['notes'] is not _ABSENT),
+                    ):
+                        if given:
+                            raise refuse(index, ValidationError(
+                                f"Purchase {purchase.id} is already received; its "
+                                f"{field} cannot be amended by receiving it -- edit "
+                                f"the purchase instead",
+                                field=field
+                            ))
                 if option['count'] is not None:
                     if purchase.product_id in counted:
                         raise refuse(index, ValidationError(
@@ -2673,9 +2720,8 @@ class CatalogService:
             for index in sorted(range(len(options)), key=lambda i: options[i]['purchase_id']):
                 option = options[index]
                 purchase = found[option['purchase_id']]
-                # Amendments belong to the receipt: an already-received line is
-                # left exactly as it was, or its quantity would stop matching
-                # what its receipt added to the count.
+                # Amendments belong to the receipt (an already-received line
+                # carrying one was refused above).
                 if purchase.received_date is None:
                     if option['quantity'] is not None:
                         purchase.quantity = option['quantity']
@@ -2741,11 +2787,8 @@ class CatalogService:
             raise ValidationError("A line must be an object")
         _refuse_unknown_keys(line, RECEIVE_LINE_FIELDS, 'receipt line')
 
-        purchase_id = line.get('purchase_id')
-        if isinstance(purchase_id, bool):
-            purchase_id = None
         try:
-            purchase_id = int(purchase_id)
+            purchase_id = whole_number(line.get('purchase_id'))
         except (TypeError, ValueError):
             raise ValidationError("Not a purchase id", field='purchase_id')
 
@@ -2979,6 +3022,11 @@ class CatalogService:
                     raise ValidationError("Vendor is required on a purchase", field='vendor')
                 purchase.vendor = vendor_name
 
+            if (supplier_order_reference is not None
+                    and _clean(supplier_order_reference) != purchase.supplier_order_reference):
+                _refuse_slash_in_order_number(
+                    _clean(supplier_order_reference), 'supplier_order_reference'
+                )
             for field, value in (
                 ('vendor_item_id', vendor_item_id),
                 ('listing_title', listing_title),
@@ -3116,6 +3164,8 @@ class CatalogService:
         new_number = _clean(new_order_number)
         if not new_number:
             raise ValidationError("An order needs an order number", field='order_number')
+        if new_number != current:
+            _refuse_slash_in_order_number(new_number, 'order_number')
         keep_date = order_date is KEEP
         keep_reference = order_reference is KEEP
         ordered = None if keep_date else _parse_datetime(order_date, 'order_date')
@@ -3441,6 +3491,7 @@ class CatalogService:
                 ``lines[i].<field>`` (R5).
         """
         vendor_name, number = self._order_key(vendor, order_number)
+        _refuse_slash_in_order_number(number, 'order_number')
         ordered = _parse_datetime(order_date, 'order_date')
         reference = _clean(order_reference)
         validated_details = self._validate_order_details(details)
@@ -3461,6 +3512,10 @@ class CatalogService:
                     field='order_number'
                 )
             self._check_line_numbers(prepared, set(), vendor_name, number)
+            # Order-level data left at this key by an order that no longer has
+            # lines (a renamed McMaster order, say) is not this order's.
+            self._drop_orphaned_order_details(session, vendor_name, number)
+            session.flush()
             self._write_order_details(session, vendor_name, number, validated_details, replace=True)
             self._write_order_lines(session, prepared, vendor_name, number)
             self._check_bundles_used(session, validated_details, vendor_name, number)
@@ -4027,7 +4082,7 @@ class CatalogService:
             return None
 
         try:
-            value = int(quantity)
+            value = whole_number(quantity)
         except (TypeError, ValueError):
             raise ValidationError(
                 f"Purchase quantity must be a whole number: {quantity!r}", field='quantity'
@@ -5112,8 +5167,12 @@ class CatalogService:
             OrderDetails.vendor == MCMASTER_VENDOR,
             OrderDetails.order_number == cleaned,
         ).first()
-        if previous and left_behind is None and already_there is None:
-            self._rename_order_details(session, MCMASTER_VENDOR, previous, cleaned)
+        if previous and left_behind is None:
+            if already_there is None:
+                self._rename_order_details(session, MCMASTER_VENDOR, previous, cleaned)
+            else:
+                # The new number keeps its own; the old number's has no order left.
+                self._drop_orphaned_order_details(session, MCMASTER_VENDOR, previous)
         logger.info(
             f"McMaster order {order.order_id} was renamed from {previous!r} "
             f"to {cleaned!r}; {len(stale)} purchase(s) refiled"
@@ -6925,7 +6984,7 @@ class CatalogService:
             return None
 
         try:
-            value = int(quantity)
+            value = whole_number(quantity)
         except (TypeError, ValueError):
             raise ValidationError(
                 f"Quantity must be a whole number: {quantity!r}", field='quantity'
@@ -6943,7 +7002,7 @@ class CatalogService:
             return None
 
         try:
-            value = int(threshold)
+            value = whole_number(threshold)
         except (TypeError, ValueError):
             raise ValidationError(
                 f"Reorder threshold must be a whole number: {threshold!r}",
@@ -6975,11 +7034,16 @@ class CatalogService:
 
 
 def _parse_datetime(value: Any, field: str) -> Optional[datetime]:
-    """Accept a datetime, an ISO string or a date input's YYYY-MM-DD."""
+    """Accept a datetime, an ISO string or a date input's YYYY-MM-DD.
+
+    Order and receipt dates are the operator's wall clock, stored naive (see
+    ``app/utils/clock.py``), so a value carrying an offset (``Z``, ``+02:00``)
+    is converted to local time and its offset dropped.
+    """
     if value is None or value == '':
         return None
     if isinstance(value, datetime):
-        return value
+        return _local_naive(value)
 
     text = str(value).strip()
     for fmt in ('%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M:%S', '%Y-%m-%d'):
@@ -6989,9 +7053,28 @@ def _parse_datetime(value: Any, field: str) -> Optional[datetime]:
             continue
 
     try:
-        return datetime.fromisoformat(text)
+        return _local_naive(datetime.fromisoformat(text))
     except ValueError:
         raise ValidationError(f"Not a date: {value!r}", field=field)
+
+
+def _refuse_slash_in_order_number(number: Optional[str], field: str) -> None:
+    """Refuse an order number holding ``/``.
+
+    Orders are addressed as ``/api/orders/<vendor>/<number>``, and ``%2F`` is
+    decoded before routing, so such an order could never be addressed again.
+    """
+    if number and '/' in number:
+        raise ValidationError(
+            f"An order number cannot contain '/': {number!r}", field=field
+        )
+
+
+def _local_naive(value: datetime) -> datetime:
+    """``value`` on the local wall clock without an offset; naive values as given."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone().replace(tzinfo=None)
 
 
 def _keep_time_if_same_day(

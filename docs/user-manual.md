@@ -3165,7 +3165,8 @@ The five JA IDs the server allocates are returned in
 Upload a photo for an existing item. Send a `multipart/form-data`
 request with the file in either a `file` or `photo` field. Returns
 `{success, photo, message}` on success; 400 on bad input; 500 on
-storage failure.
+storage failure. A multipart upload needs the page's CSRF token
+(`X-CSRFToken`), as the web page sends; a script should use the JSON body.
 
 It also takes a JSON body of URLs and inline files, the same as
 attachments (see [Attachments](#attachments) below), and answers
@@ -3336,10 +3337,16 @@ code. Like the rest of the API they need no CSRF token.
 
 Common rules:
 
-- Bodies are JSON objects. An unknown key is refused with 400, naming it.
+- Bodies are JSON objects, sent with `Content-Type: application/json`; any
+  other body, an empty one included, is refused with 400. An unknown key is
+  refused with 400, naming it. A multipart attachment upload is the web
+  page's, and needs its CSRF token.
+- Whole numbers (quantities, counts, ids) must be JSON integers or their
+  text: `2.5` and `false` are refused, not rounded.
 - Money is a decimal string in answers (`"12.50"`). Requests take a string or
   a number.
-- Dates are `YYYY-MM-DD` (ISO 8601 date and time is also accepted).
+- Dates are `YYYY-MM-DD` (ISO 8601 date and time is also accepted; one with an
+  offset, such as `Z` or `+02:00`, is converted to local time).
 - A refusal is 400 with `{success: false, message, details: {field}}`. A
   refused line names itself (`"Line 3: ..."`, field `lines[2].unit_price`).
   Writes are all or nothing: a refused request changes nothing.
@@ -3347,7 +3354,8 @@ Common rules:
 - Successful answers carry `success: true`. Creates answer 201.
 
 An order is addressed by its vendor and order number, as the order page is:
-`/api/orders/<vendor>/<order_number>`. The vendor may contain `/`.
+`/api/orders/<vendor>/<order_number>`. The vendor may contain `/`; an order
+number may not, and one containing it is refused.
 
 #### Order details and bundles
 
@@ -3366,7 +3374,8 @@ shows the details and bundles when an order has them.
 - **Line** (in a request): exactly one of `product` (internal code string, or
   product ID number) or `new_product` (the fields `add_product` takes, to
   create the product with the order); then `quantity`, `unit_price`, or the
-  pack fields `packs`, `pack_size`, `pack_price`; `line_number` (omitted
+  pack fields `packs`, `pack_size`, `pack_price` (`packs` above one, or a
+  `pack_price`, needs a `pack_size` of 2 or more); `line_number` (omitted
   continues after the order's highest), `bundle_label`, `vendor_item_id`,
   `listing_title`, `listing_url`, `notes`. All but the product are optional.
 - **details**: `{total, shipping, tax, fees, notes, bundles: [{label, price}]}`,
@@ -3376,9 +3385,9 @@ shows the details and bundles when an order has them.
   differs from the order. `count` is the shelf count after the receipt: it sets
   the product's count, dated now. `location` and `sub_location` move the
   product. Two counts for one product are refused. Receiving a line clears its
-  product's low or out flag. A line already received is not received again and
-  its `quantity` and `notes` are ignored, but a `count` or move given for it
-  still applies.
+  product's low or out flag. A line already received is not received again,
+  and a `quantity` or `notes` given for it is refused (edit the purchase
+  instead), but a `count` or move given for it still applies.
 - **OrderLine** (in an answer): `{purchase_id, line_number, product: {product_id,
   code, description}, quantity, unit_price, pack_size, pack_price,
   bundle_label, vendor, order_number, order_reference, vendor_item_id,
@@ -3430,7 +3439,8 @@ shows the details and bundles when an order has them.
   `listing_url`, `order_date`, `received_date`, `quantity`, `unit_price`, `packs`,
   `pack_size`, `pack_price`, `order_reference`, `supplier_order_reference`
   (the vendor's order number), `order_line_number` and `notes`. Give
-  `quantity` and `unit_price`, or the pack fields and they are worked out.
+  `quantity` and `unit_price`, or the pack fields and they are worked out;
+  `packs` above one, or a `pack_price`, needs a `pack_size` of 2 or more.
 - **Editing** takes the same fields except `packs`, plus `bundle_label`. A
   field left out stays as it is; `null` or `""` clears it.
   Two purchases on one order cannot share a line number.
@@ -3459,8 +3469,9 @@ Attachments belong to a product or a purchase. Item photos (see
   is required. Images (JPEG, PNG, WebP) and PDFs are accepted, up to 20 MB
   each.
 - **Each entry is reported** in `results` as `{index, source, outcome,
-  reason?, stored?}`, where `outcome` is `stored`, `duplicate` (the same bytes
-  are already attached) or `refused` with its `reason`. One refused entry does
+  reason?, attachment?}` (`photo?` for item photos), where `outcome` is
+  `stored`, `duplicate` (the same bytes are already attached) or `refused` with
+  its `reason`. A stored entry carries what was stored. One refused entry does
   not stop the others.
 - **Status**: 201 when anything was stored; 400 with `results` and `error`
   when nothing was stored and something was refused; 200 when every entry was
@@ -3481,7 +3492,7 @@ Attachments belong to a product or a purchase. Item photos (see
 | POST | `/api/categories/rename` | `{old_path, new_path}` | `{from, to, products, categories}`; sub-categories move too |
 | PATCH | `/api/inventory/<ja_id>/status` | `{active: true\|false}` | `{success, message, active}`; 404 for an unknown item |
 | POST | `/api/products/<id>/identifiers` | `{id_type, value, vendor?, override?}` | 201 `{identifier}`; 409 with `owning_product_id` when another product has it |
-| DELETE | `/api/products/<id>/identifiers/<identifier_id>` | | 204 |
+| DELETE | `/api/products/<id>/identifiers/<identifier_id>` | | 204; 400 for the product's internal code, which cannot be removed |
 
 The rename answers carry the report fields at the top level, beside
 `success`. `products` counts the products changed and `categories` the
@@ -3587,6 +3598,10 @@ Claude Desktop:
 `--allow-http` is required because the endpoint is plain HTTP on a host other than
 localhost.
 
+The endpoint takes only `Content-Type: application/json` requests, and refuses one
+whose `Origin` header names another site (403), so a web page cannot call the tools.
+MCP clients such as these send JSON and no `Origin`.
+
 ### Tools
 
 **Inventory items**
@@ -3619,7 +3634,7 @@ localhost.
 | `move_products` | Move products by internal code to a location and optional sub-location. |
 | `print_product_labels` | Print product labels. |
 | `add_product_identifier` | Attach an identifier (part number, UPC, vendor item ID...). Refused when another product has it, naming that product. |
-| `remove_product_identifier` | Detach one identifier, by the `identifier_id` from `get_product`. |
+| `remove_product_identifier` | Detach one identifier, by the `identifier_id` from `get_product`. The internal code cannot be removed. |
 | `capture_listing` | Record an order for a vendor listing URL as an outstanding purchase, on the product its item ID names or a new one. When it looks like a duplicate it is refused with `details.assessment`; call again with `acknowledged_duplicate_of` or `attach_to`. |
 | `resolve_scan` | What a scanned or typed code is: a product, a captured order line to receive, an item, or unknown. |
 | `list_tags` | Every tag with how many products carry it. |
@@ -3640,7 +3655,7 @@ localhost.
 | `list_outstanding_purchases` | Purchases not yet received, lines of one order together, oldest order first. |
 | `list_purchases` | Every purchase of one product, oldest first. |
 | `record_purchase` | Record one purchase of a product, as **Record a Purchase** does. `order_number` and `line_number` place it on an order. |
-| `edit_purchase` | Correct one purchase. Only the fields given change; `""` or `null` clears one. Takes `order_number`, `line_number` and `bundle_label`. |
+| `edit_purchase` | Correct one purchase. Only the fields given change; `""` or `null` clears one. Takes `order_number`, `line_number` and `bundle_label`. Clearing `received_date` does not take the quantity back off the count, so receiving the purchase again counts it twice. |
 | `delete_purchase` | Remove a purchase recorded in error, with its attachments. The product's count is left alone. |
 
 **Attachments and photos**

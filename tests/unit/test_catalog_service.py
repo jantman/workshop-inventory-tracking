@@ -294,18 +294,23 @@ class TestFr008ProductIdentityIsItsOwnRow:
         assert excinfo.value.item_id == str(first.id)
 
     def test_deleting_every_identifier_leaves_the_product_intact(self, service):
-        """Identity is the product row, never one of its names"""
+        """Identity is the product row, never one of its names.
+
+        Every name that can be removed, that is: the internal code is printed
+        on the label and is refused (072 review).
+        """
         product = service.create_product(
             description='Blue widget',
             identifiers=[{'id_type': 'MPN', 'value': 'ACME-1'}],
         )
         for identifier in service.get_product(product.id).identifiers:
-            assert service.remove_identifier(product.id, identifier.id) is True
+            if identifier.id_type != 'INTERNAL':
+                assert service.remove_identifier(product.id, identifier.id) is True
 
         survivor = service.get_product(product.id)
         assert survivor is not None
         assert survivor.description == 'Blue widget'
-        assert survivor.identifiers == []
+        assert [i.id_type for i in survivor.identifiers] == ['INTERNAL']
 
 
 class TestListProducts:

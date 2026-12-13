@@ -11,6 +11,7 @@ Author: Jason Antman, 2026.
 import json
 import traceback
 from typing import Any
+from urllib.parse import urlparse
 
 from flask import current_app, request
 from werkzeug.wrappers import Response
@@ -115,6 +116,17 @@ def _call_tool(name: str, arguments: Any) -> dict:
 @bp.route('/mcp', methods=['POST'])
 def mcp_endpoint() -> Response:
     """Handle one JSON-RPC message from an MCP client."""
+    # The blueprint is CSRF-exempt, so these two checks are what keep a web
+    # page from calling tools: a cross-site page can POST text/plain or a form
+    # without a preflight, but not application/json, and a browser always
+    # sends Origin. CLI MCP clients send JSON and no Origin.
+    origin = request.headers.get('Origin')
+    if origin is not None and urlparse(origin).netloc != request.host:
+        return _error(None, INVALID_REQUEST,
+                      f'Origin {origin!r} is not allowed', status=403)
+    if not request.is_json:
+        return _error(None, INVALID_REQUEST,
+                      'Content-Type must be application/json', status=415)
     header_version = request.headers.get('MCP-Protocol-Version')
     if header_version is not None and header_version not in SUPPORTED_PROTOCOL_VERSIONS:
         return _error(None, INVALID_REQUEST,

@@ -258,7 +258,10 @@ def _entry_file(entry: Any, index: int, timeout: float) -> Tuple[bytes, str, str
     else:
         raise FetchRefused("An entry needs a url, or a filename with its content")
 
-    content_type = entry.get('content_type') or mimetypes.guess_type(filename)[0]
+    given_type = entry.get('content_type')
+    if given_type is not None and not isinstance(given_type, str):
+        raise FetchRefused("content_type must be text")
+    content_type = given_type or mimetypes.guess_type(filename)[0]
     if not content_type:
         raise FetchRefused(
             f"Cannot tell the content type of {filename} -- give content_type"

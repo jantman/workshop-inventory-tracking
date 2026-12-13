@@ -3168,6 +3168,10 @@ def _upload_attachments(owner: str, owner_id: int):
     both at once.
     """
     if request.files:
+        # The route is exempt for its JSON callers; the browser's multipart
+        # upload carries the token and must still be checked.
+        if current_app.config.get("WTF_CSRF_ENABLED", True):
+            csrf.protect()
         uploads = [f for f in request.files.getlist('file') if f.filename]
         if not uploads:
             return jsonify({'success': False, 'error': 'A file is required'}), 400
@@ -3187,7 +3191,7 @@ def _upload_attachments(owner: str, owner_id: int):
             store = partial(photos.upload_purchase_attachment_if_new, owner_id)
         outcomes = add_files(entries, store)
         body: dict = {
-            'results': [outcome_json(o, attachment_json) for o in outcomes],
+            'results': [outcome_json(o, attachment_json, 'attachment') for o in outcomes],
             'attachments': [
                 attachment_json(a) for a in _owner_attachments(photos, owner, owner_id)
             ],
@@ -3277,9 +3281,17 @@ def _json_body(allowed: Optional[frozenset] = None) -> dict:
     """The request's JSON object, money as text; unknown keys refused by name.
 
     Raises:
-        ValidationError: The body is not a JSON object, or carries a key not in
+        ValidationError: The request is not ``application/json``, the body is
+            not a JSON object, or it carries a key not in
             ``allowed`` (when given).
     """
+    # These routes are CSRF-exempt, so the content type is the guard: a
+    # cross-site page can send a form or text/plain body without a preflight,
+    # but not application/json. An empty JSON body still means "no fields".
+    if not request.is_json:
+        raise ValidationError(
+            'Request body must be JSON (Content-Type: application/json)', field='body'
+        )
     body = request.get_json(silent=True)
     if body is None and not request.get_data():
         body = {}

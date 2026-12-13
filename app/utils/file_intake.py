@@ -31,11 +31,13 @@ def entries_from_json(body: Dict[str, Any]) -> List[Any]:
     return [{'url': url} for url in urls] + list(files)
 
 
-def outcome_json(outcome: Dict[str, Any], serialize: Callable[[Any], Any]) -> Dict[str, Any]:
-    """One ``add_files`` outcome with its stored row serialized by ``serialize``."""
-    answer = {key: value for key, value in outcome.items() if key != 'stored'}
+def outcome_json(outcome: Dict[str, Any], serialize: Callable[[Any], Any],
+                 key: str) -> Dict[str, Any]:
+    """One ``add_files`` outcome, its stored row serialized by ``serialize``
+    under ``key`` (``attachment`` or ``photo``)."""
+    answer = {name: value for name, value in outcome.items() if name != 'stored'}
     if outcome.get('stored') is not None:
-        answer['stored'] = serialize(outcome['stored'])
+        answer[key] = serialize(outcome['stored'])
     return answer
 
 

@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, and_, func
 from .database import Photo, ItemPhotoAssociation, InventoryItem, Product, ProductAttachment, Purchase
 from .exceptions import ItemNotFoundError, ValidationError
 from .utils.clock import utc_now
+from .utils.numbers import whole_number
 from config import Config
 
 logger = logging.getLogger(__name__)
@@ -841,7 +842,7 @@ class PhotoService:
             raise ItemNotFoundError(f"{owner_name} {owner_id} not found", item_id=str(owner_id))
 
         try:
-            wanted = [int(aid) for aid in attachment_ids]
+            wanted = [whole_number(aid) for aid in attachment_ids]
         except (TypeError, ValueError):
             raise ValidationError("Attachment ids must be whole numbers", field='attachment_ids')
 

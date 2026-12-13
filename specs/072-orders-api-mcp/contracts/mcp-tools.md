@@ -7,6 +7,10 @@ in. Shapes are [data-model.md](../data-model.md)'s.
 
 `RO` = `read_only`, `ID` = `idempotent`, `DS` = `destructive`.
 
+`POST /mcp` refuses a request that is not `application/json` (415) or whose `Origin`
+header is present and is not the server's own host (403); a request with no `Origin`
+(a CLI MCP client) is allowed.
+
 ## Attachments and photos (`app/mcp/attachment_tools.py`)
 
 | Tool | Marks | Input | Result |
@@ -34,7 +38,7 @@ in. Shapes are [data-model.md](../data-model.md)'s.
 | `list_outstanding_purchases` | RO | `vendor?`, paging | paged `{purchases}` |
 | `list_purchases` | RO | product `code` or `product_id` | `{purchases}` |
 | `record_purchase` | | product, `vendor`, purchase fields (`order_number`, `line_number`, ...), pack fields | `{purchase}` |
-| `edit_purchase` | ID | `purchase_id`, fields incl. `order_number`, `line_number`, `bundle_label` (absent = leave, `""`/null = clear) | `{purchase}` |
+| `edit_purchase` | ID | `purchase_id`, fields incl. `order_number`, `line_number`, `bundle_label` (absent = leave, `""`/null = clear; clearing `received_date` does not undo the count, so receiving again counts twice) | `{purchase}` |
 | `delete_purchase` | DS | `purchase_id` | `{deleted, attachments_deleted}` |
 
 Line, details and ReceiveLine objects are the REST contract's.
@@ -44,7 +48,7 @@ Line, details and ReceiveLine objects are the REST contract's.
 | Tool | Module | Marks | Input |
 |---|---|---|---|
 | `add_product_identifier` | product_tools | | product, `type`, `value`, `vendor?` |
-| `remove_product_identifier` | product_tools | DS | product, `identifier_id` |
+| `remove_product_identifier` | product_tools | DS | product, `identifier_id` (refused for `INTERNAL`) |
 | `capture_listing` | product_tools | | `url`, `description?`, `unit_price?`, `quantity?`, `order_date?`, `vendor?`, `vendor_item_id?`, `listing_title?`, `manufacturer?`, `manufacturer_part_number?`, `acknowledged_duplicate_of?`, `attach_to?` |
 | `resolve_scan` | product_tools | RO | `scan` |
 | `list_tags` | product_tools | RO | |
