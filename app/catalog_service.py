@@ -1444,6 +1444,7 @@ class CatalogService:
         notes: Optional[str] = None,
         pack_size: Optional[int] = None,
         pack_price: Optional[Decimal] = None,
+        order_line_number: Optional[Any] = None,
     ) -> Purchase:
         """Record one acquisition of a product (FR-004, FR-005).
 
@@ -1464,6 +1465,8 @@ class CatalogService:
                 ``1K``, which for DigiKey is the sales order number. A different
                 number from the one above; both are printed on the same label.
             notes: Free text.
+            order_line_number: Which line of the supplier order this is (072).
+                Refused when another purchase already holds that line.
 
         Returns:
             The created Purchase.
@@ -1472,6 +1475,7 @@ class CatalogService:
             ItemNotFoundError: If the product does not exist.
             ValidationError: If a field fails validation.
         """
+        line_number = self._validate_order_line_number(order_line_number)
         columns = self._purchase_columns(
             vendor=vendor,
             vendor_item_id=vendor_item_id,
@@ -1492,7 +1496,10 @@ class CatalogService:
             if session.query(Product).filter(Product.id == product_id).first() is None:
                 raise ItemNotFoundError(f"Product {product_id} not found", item_id=str(product_id))
 
-            purchase = Purchase(product_id=product_id, **columns)
+            purchase = Purchase(
+                product_id=product_id, order_line_number=line_number, **columns
+            )
+            self._refuse_taken_line(session, purchase)
             session.add(purchase)
             session.flush()
             purchase_id = purchase.id
@@ -3015,20 +3022,7 @@ class CatalogService:
                 and purchase.supplier_order_reference
                 and purchase.order_line_number is not None
             ):
-                # A re-capture pairs lines by this number (024): two purchases
-                # claiming one line would have it write to the wrong row.
-                taken = session.query(Purchase.id).filter(
-                    Purchase.id != purchase.id,
-                    Purchase.vendor == purchase.vendor,
-                    Purchase.supplier_order_reference == purchase.supplier_order_reference,
-                    Purchase.order_line_number == purchase.order_line_number,
-                ).first()
-                if taken is not None:
-                    raise ValidationError(
-                        f"Line {purchase.order_line_number} of {purchase.vendor} order "
-                        f"{purchase.supplier_order_reference} is already another purchase",
-                        field='order_line_number'
-                    )
+                self._refuse_taken_line(session, purchase)
 
             moved = (purchase.vendor, purchase.supplier_order_reference) != line_key[:2]
             if bundle_label is not None or (moved and purchase.bundle_label):
@@ -3041,6 +3035,28 @@ class CatalogService:
 
         logger.info(f"Updated purchase {purchase_id}")
         return self.get_purchase(purchase_id)
+
+    def _refuse_taken_line(self, session, purchase: Purchase) -> None:
+        """Refuse a purchase claiming a line of its order another purchase holds.
+
+        A re-capture pairs lines by this number (024): two purchases claiming
+        one line would have it write to the wrong row. Shared by
+        :meth:`update_purchase` and :meth:`record_purchase`.
+        """
+        if not purchase.supplier_order_reference or purchase.order_line_number is None:
+            return
+        taken = session.query(Purchase.id).filter(
+            Purchase.id != purchase.id,
+            Purchase.vendor == purchase.vendor,
+            Purchase.supplier_order_reference == purchase.supplier_order_reference,
+            Purchase.order_line_number == purchase.order_line_number,
+        ).first()
+        if taken is not None:
+            raise ValidationError(
+                f"Line {purchase.order_line_number} of {purchase.vendor} order "
+                f"{purchase.supplier_order_reference} is already another purchase",
+                field='order_line_number'
+            )
 
     def update_order(
         self,
@@ -3710,6 +3726,29 @@ class CatalogService:
         if identifier is None:
             raise ValidationError(f"No product carries the code {reference}", field='product')
         return session.query(Product).filter(Product.id == identifier.product_id).one()
+
+    def get_order_details(self, vendor: Any, order_number: Any) -> Optional[Dict[str, Any]]:
+        """An order's order-level data alone, for the order page (072 FR-065).
+
+        The ``details`` of :meth:`get_order`, without loading the lines again
+        -- the page already has them.
+
+        Returns:
+            ``{total, shipping, tax, fees, notes, bundles: [{label, price}]}``,
+            or None when the order has no order-level data.
+        """
+        vendor_name = _clean(vendor) or ''
+        number = _clean(order_number) or ''
+        if not (vendor_name and number):
+            return None
+        with self._session() as session:
+            row = session.query(OrderDetails).options(
+                selectinload(OrderDetails.bundles)
+            ).filter(
+                OrderDetails.vendor == vendor_name,
+                OrderDetails.order_number == number,
+            ).first()
+            return _order_details_dict(row)
 
     def get_order(self, vendor: Any, order_number: Any) -> Dict[str, Any]:
         """One order with its order-level data and every line (072 FR-031).

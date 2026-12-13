@@ -205,6 +205,17 @@ class TestPurchases:
                            'attachments_deleted': 0}
         assert ok(client, 'list_purchases', {'product_id': widget.id})['purchases'] == []
 
+    def test_record_with_a_line_number(self, client, widget, service):
+        first = ok(client, 'record_purchase', {
+            'product_id': widget.id, 'vendor': 'Acme', 'order_number': 'P-9',
+            'line_number': 4})['purchase']
+        assert first['line_number'] == 4
+        error = fails(client, 'record_purchase', {
+            'product_id': widget.id, 'vendor': 'Acme', 'order_number': 'P-9',
+            'line_number': 4})['error']
+        assert 'Line 4 of Acme order P-9 is already another purchase' in error
+        assert len(service.get_purchase_history(widget.id)) == 1
+
     def test_record_refusals(self, client, widget):
         fails(client, 'record_purchase', {'product_id': 999999, 'vendor': 'Acme'})
         fails(client, 'record_purchase', {'product_id': widget.id, 'vendor': ''})

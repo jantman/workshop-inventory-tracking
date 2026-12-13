@@ -361,6 +361,9 @@ def list_purchases(args: dict) -> dict:
     return {'purchases': json_ready(service.get_purchase_lines(ids))}
 
 
+# Output names (OrderLine's) to the service's keywords.
+_EDIT_RENAMES = {'order_number': 'supplier_order_reference', 'line_number': 'order_line_number'}
+
 _PURCHASE_FIELDS = {
     'vendor_item_id': string('The vendor\'s identifier for the item.'),
     'listing_title': string('The vendor\'s title for the item.'),
@@ -391,6 +394,7 @@ _PURCHASE_FIELDS = {
         'packs': integer('Packs bought; blank means one.', minimum=1),
         'pack_size': integer('Units in one pack.', minimum=1),
         'pack_price': _money('Paid for one pack.'),
+        'line_number': integer('Line number on its order (needs order_number).', minimum=1),
     }, required=('vendor',)),
     read_only=False,
 )
@@ -398,8 +402,9 @@ def record_purchase(args: dict) -> dict:
     service = _get_catalog_service()
     product = _resolve_product(service, args)
     fields = {k: v for k, v in args.items() if k not in PRODUCT_REF_PROPERTIES}
-    if 'order_number' in fields:
-        fields['supplier_order_reference'] = fields.pop('order_number')
+    for name, renamed in _EDIT_RENAMES.items():
+        if name in fields:
+            fields[renamed] = fields.pop(name)
     purchase = _order_call(service.record_purchase_with_pack, product.id, **fields)
     return {'purchase': _purchase_line(service, purchase.id)}
 
@@ -407,10 +412,6 @@ def record_purchase(args: dict) -> dict:
 def _nullable(prop: dict) -> dict:
     types = prop['type'] if isinstance(prop['type'], list) else [prop['type']]
     return {**prop, 'type': [*types, 'null'] if 'null' not in types else types}
-
-
-# Output names (OrderLine's) to update_purchase's keywords.
-_EDIT_RENAMES = {'order_number': 'supplier_order_reference', 'line_number': 'order_line_number'}
 
 
 @tool(

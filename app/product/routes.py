@@ -1900,6 +1900,8 @@ def order_detail(vendor, order_number):
         details_missing=details_missing,
         products_total=len(product_ids),
         listing_url=listing_url,
+        order_details=service.get_order_details(vendor, order_number) if lines else None,
+        show_bundles=any(line.bundle_label for line in lines),
     )
 
 
@@ -3420,23 +3422,14 @@ def api_list_product_purchases(product_id: int):
 def api_record_purchase(product_id: int):
     """Record a purchase, as the product's Record a Purchase form does (072 US4).
 
-    ``order_line_number`` is not something that form sets, so it is applied
-    with ``update_purchase`` -- the one place that validates it -- and the new
-    purchase is removed again if that refuses, so a refusal writes nothing.
+    Also takes ``order_line_number``, which that form does not show.
     """
     service = _get_catalog_service()
     _product_or_404(service, product_id)
     body = _json_body(_PURCHASE_CREATE_FIELDS)
-    line_number = body.pop('order_line_number', None)
     body.setdefault('vendor', '')
 
     purchase = service.record_purchase_with_pack(product_id, **body)
-    if line_number is not None:
-        try:
-            service.update_purchase(purchase.id, order_line_number=line_number)
-        except ValidationError:
-            service.delete_purchase(purchase.id)
-            raise
 
     return jsonify({
         'success': True, 'purchase': _order_lines_json(service, [purchase.id])[0],
