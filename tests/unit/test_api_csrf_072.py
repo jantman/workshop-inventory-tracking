@@ -6,6 +6,9 @@ production setting -- and send no token at all. Every JSON write route that
 072 added or extended must still succeed; the HTML form routes must still
 refuse with Flask-WTF's 400.
 
+The attachment upload routes take a multipart body as well as JSON, and since
+073 need no token for either. The item photo upload's multipart form still does.
+
 Author: Jason Antman, 2026.
 """
 
@@ -65,6 +68,11 @@ def png_bytes(colour=(0, 0, 0)) -> bytes:
     return buffer.getvalue()
 
 
+def upload(content: bytes, filename: str = 'a.png') -> dict:
+    """A multipart body with one ``file`` part, as ``curl -F file=@...`` sends."""
+    return {'file': (io.BytesIO(content), filename)}
+
+
 def refused_for_csrf(response) -> bool:
     return response.status_code == 400 and b'CSRF' in response.data
 
@@ -119,13 +127,24 @@ class TestJsonWritesNeedNoToken:
         owner_id = product.id if owner == 'products' else order['lines'][0]['purchase_id']
         base = f'/api/{owner}/{owner_id}/attachments'
 
+        by_multipart = csrf_client.post(base, data=upload(png_bytes()),
+                                        content_type='multipart/form-data')
+        assert by_multipart.status_code == 201
+        stored_id = by_multipart.get_json()['attachment']['id']
+
+        again = csrf_client.post(base, data=upload(png_bytes()),
+                                 content_type='multipart/form-data')
+        assert again.status_code == 200
+        assert again.get_json()['results'][0]['outcome'] == 'duplicate'
+
         by_json = csrf_client.post(base, json={'files': [{
             'filename': 'b.png',
             'content_base64': base64.b64encode(png_bytes((9, 9, 9))).decode(),
         }]})
         assert by_json.status_code == 201
 
-        ids = [a['attachment_id'] for a in by_json.get_json()['attachments']]
+        ids = [a['attachment_id'] for a in csrf_client.get(base).get_json()['attachments']]
+        assert stored_id in ids and len(ids) == 2
         assert csrf_client.put(f'{base}/order',
                                json={'attachment_ids': ids[::-1]}).status_code == 200
         assert csrf_client.delete(f'/api/attachments/{ids[0]}').status_code == 204
@@ -189,22 +208,18 @@ class TestFormsStillRefuseWithoutAToken:
         assert got['outstanding_count'] == 1
 
 
-class TestMultipartUploadsStillNeedAToken:
-    """The upload routes are exempt for JSON; their multipart branch is the web
-    pages', and a cross-site page can send multipart without a preflight."""
+class TestMultipartUploadsAndTheToken:
+    """The item photo route is exempt for JSON; its multipart branch is the web
+    page's, and a cross-site page can send multipart without a preflight.
+    The attachment routes dropped the same check in 073."""
 
     @pytest.mark.parametrize('owner', ['products', 'purchases'])
-    def test_attachment_upload(self, csrf_client, token, order, product, owner):
+    def test_an_attachment_upload_may_still_carry_one(self, csrf_client, token, order,
+                                                      product, owner):
+        """The product page sends its token; the exempt route ignores it."""
         owner_id = product.id if owner == 'products' else order['lines'][0]['purchase_id']
-        base = f'/api/{owner}/{owner_id}/attachments'
-
-        without = csrf_client.post(base, data={'file': (io.BytesIO(png_bytes()), 'a.png')},
-                                   content_type='multipart/form-data')
-        assert refused_for_csrf(without)
-        assert csrf_client.get(base).get_json()['attachments'] == []
-
         with_token = csrf_client.post(
-            base, data={'file': (io.BytesIO(png_bytes()), 'a.png')},
+            f'/api/{owner}/{owner_id}/attachments', data=upload(png_bytes()),
             content_type='multipart/form-data', headers={'X-CSRFToken': token},
         )
         assert with_token.status_code == 201

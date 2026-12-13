@@ -3339,8 +3339,8 @@ Common rules:
 
 - Bodies are JSON objects, sent with `Content-Type: application/json`; any
   other body, an empty one included, is refused with 400. An unknown key is
-  refused with 400, naming it. A multipart attachment upload is the web
-  page's, and needs its CSRF token.
+  refused with 400, naming it. The one exception is an attachment upload,
+  which also takes a multipart body (see [Attachments](#attachments)).
 - Whole numbers (quantities, counts, ids) must be JSON integers or their
   text: `2.5` and `false` are refused, not rounded.
 - Money is a decimal string in answers (`"12.50"`). Requests take a string or
@@ -3468,6 +3468,18 @@ Attachments belong to a product or a purchase. Item photos (see
   is a list of `{filename, content_base64, content_type?}`. At least one entry
   is required. Images (JPEG, PNG, WebP) and PDFs are accepted, up to 20 MB
   each.
+- **Multipart uploads**: send one or more `file` parts. This is the way to
+  upload a local file from a script, with no base64 step and no CSRF token:
+
+  ```bash
+  curl -F "file=@datasheet.pdf" http://localhost:5000/api/products/42/attachments
+  ```
+
+  Repeat `-F "file=@..."` to send several files, and use
+  `/api/purchases/<id>/attachments` for a purchase. The same types and size
+  limit apply as for JSON uploads. When exactly one file is sent and stored,
+  the answer also carries it as `attachment`. An item photo is different: its
+  multipart upload needs the page's CSRF token, so a script should send JSON.
 - **Each entry is reported** in `results` as `{index, source, outcome,
   reason?, attachment?}` (`photo?` for item photos), where `outcome` is
   `stored`, `duplicate` (the same bytes are already attached) or `refused` with
