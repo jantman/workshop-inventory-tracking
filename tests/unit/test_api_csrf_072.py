@@ -252,3 +252,9 @@ class TestJsonWritesRefuseOtherBodies:
         response = csrf_client.post(f'/api/orders/{VENDOR}/{ORDER}/receive',
                                     data='', content_type='application/json')
         assert response.status_code == 200
+
+
+def test_csrf_tokens_do_not_expire_within_the_session() -> None:
+    """A long-open page (the handheld's photo page) must still be able to upload."""
+    from config import Config
+    assert Config.WTF_CSRF_TIME_LIMIT is None

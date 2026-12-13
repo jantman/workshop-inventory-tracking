@@ -357,8 +357,11 @@ const PhotoManager = {
                     });
                     
                     if (!response.ok) {
-                        const errorData = await response.json();
-                        throw new Error(errorData.message || 'Upload failed');
+                        // A CSRF refusal is Flask's HTML 400, not JSON.
+                        const errorData = await response.json().catch(() => null);
+                        throw new Error(errorData
+                            ? (errorData.message || errorData.error || 'Upload failed')
+                            : 'Upload refused; reload the page and try again');
                     }
                     
                     const result = await response.json();
