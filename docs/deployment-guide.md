@@ -96,6 +96,9 @@ Every variable, what it does, and what happens when you leave it out is in
 [Environment Variables](#1-environment-variables) below. Nothing outside that
 list has any effect.
 
+The MariaDB server needs `max_allowed_packet = 64M` for the full 20 MB file
+limit; see [MariaDB Setup](#mariadb-setup-recommended-for-production).
+
 **If you set the two taxonomy variables, mount the files first.** They are read
 at startup and a path the container cannot read stops it dead -- deliberately, so
 that a typo cannot quietly file your products under somebody else's branches. Add
@@ -371,13 +374,40 @@ Verify configuration settings:
    FLUSH PRIVILEGES;
    ```
 
-3. **Initialize Database Schema**:
+3. **Raise `max_allowed_packet` to 64M**:
+
+   A photo or attachment is sent to the database in one statement, and
+   MariaDB refuses any statement larger than `max_allowed_packet`. Its default
+   is 16M, which is not enough for the application's 20 MB file limit. Set it
+   in the server's configuration, for example
+   `/etc/mysql/mariadb.conf.d/60-workshop-inventory.cnf`:
+
+   ```ini
+   [mysqld]
+   max_allowed_packet = 64M
+   ```
+
+   If MariaDB runs in a container, pass `--max-allowed-packet=64M` as the
+   container's command instead. Restart MariaDB, then restart the application:
+   it reads the value when it starts.
+
+   With a lower value the application still works. It lowers its file size
+   limit to what the server can take (about 14.5 MB at the default), refuses
+   larger files with a message that says so, and logs a warning at startup:
+
+   ```
+   Database max_allowed_packet is 16M: files larger than 14.5 MB will be refused. Set max_allowed_packet=64M on the database server and restart to allow 20.0 MB.
+   ```
+
+   To check the server's current value: `SELECT @@global.max_allowed_packet;`
+
+4. **Initialize Database Schema**:
    ```bash
    # Initialize database with migrations (for new installations)
    python manage.py db init
    ```
 
-4. **Point the application at it**:
+5. **Point the application at it**:
    ```bash
    SQLALCHEMY_DATABASE_URI=mysql+pymysql://inventory_user:your_secure_password@localhost/workshop_inventory
    ```
@@ -818,7 +848,7 @@ sudo journalctl -u workshop-inventory -f
 ```bash
 # Application health endpoint -- also reports the running version
 curl http://localhost:5000/health
-# {"service":"workshop-inventory-tracking","status":"healthy","version":"2.10.0-6d15bde"}
+# {"service":"workshop-inventory-tracking","status":"healthy","version":"2.11.0-6d15bde"}
 ```
 
 ## Versioning and Releases
@@ -837,9 +867,9 @@ same string:
 
 | Shown | What is running |
 |---|---|
-| `2.10.0` | a release image, or a working copy checked out at the `v2.10.0` tag |
-| `2.10.0-6d15bde` | commit `6d15bde` -- a CI image, or a working copy at that commit |
-| `2.10.0-6d15bde-dirty` | commit `6d15bde` in a working copy with edited tracked files |
+| `2.11.0` | a release image, or a working copy checked out at the `v2.11.0` tag |
+| `2.11.0-6d15bde` | commit `6d15bde` -- a CI image, or a working copy at that commit |
+| `2.11.0-6d15bde-dirty` | commit `6d15bde` in a working copy with edited tracked files |
 
 The suffix is a git short SHA, so it can be pasted straight into
 `git show <sha>` to see exactly what is deployed.

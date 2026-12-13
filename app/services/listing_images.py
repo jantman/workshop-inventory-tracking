@@ -21,7 +21,7 @@ see research.md, "Why image retrieval is synchronous".
 **No URL allow-list, no host validation, no SSRF mitigation.** The addresses come
 from a page the operator is looking at, submitted by the operator, on a machine
 only the operator can reach. There is no adversary in this system to build a wall
-against. What bounds are here -- a timeout, the existing 20 MB file limit, the
+against. What bounds are here -- a timeout, the existing file size limit, the
 existing MIME allow-list, the per-product cap -- are there because bad data
 breaks the inventory, which is the constitution's stated reason to validate.
 """
@@ -345,7 +345,7 @@ def store_listing_images(
                 outcomes[url] = 'skipped'
                 continue
 
-            if len(data) > PhotoService.MAX_FILE_SIZE:
+            if len(data) > PhotoService.effective_max_file_size():
                 logger.info(f"Skipping {label}: {len(data)} bytes is over the file size limit")
                 result.skipped += 1
                 outcomes[url] = 'skipped'

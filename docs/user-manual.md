@@ -2428,6 +2428,10 @@ handheld with no keyboard.
 ## Product Attachments
 
 Products and purchases both take attachments -- images and PDFs, up to 20 MB.
+The database server needs `max_allowed_packet` set to 64M for every file up to
+20 MB to fit (see the deployment guide). With a smaller setting the limit can
+be lower; a file that is too large is refused with a message stating the limit
+in force.
 
 A **datasheet or wiring diagram belongs to the product**. A **saved listing or
 receipt belongs to the purchase** that captured it. Attach them where they
@@ -3470,7 +3474,8 @@ Attachments belong to a product or a purchase. Item photos (see
 - **JSON uploads**: `urls` is a list of addresses the server fetches; `files`
   is a list of `{filename, content_base64, content_type?}`. At least one entry
   is required. Images (JPEG, PNG, WebP) and PDFs are accepted, up to 20 MB
-  each.
+  each. A database server with `max_allowed_packet` below 64M may take less;
+  a refused file's `reason` states the limit in force.
 - **Multipart uploads**: send one or more `file` parts. This is the way to
   upload a local file from a script, with no base64 step and no CSRF token:
 

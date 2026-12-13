@@ -172,7 +172,7 @@ startxref
         """Test upload validation with file too large"""
         large_data = b'x' * (PhotoService.MAX_FILE_SIZE + 1)
         
-        with pytest.raises(ValueError, match="File size .* exceeds maximum"):
+        with pytest.raises(ValueError, match="File is .* MB; the largest file allowed is 20.0 MB"):
             photo_service._validate_upload(
                 ja_id="JA000123",
                 file_data=large_data,

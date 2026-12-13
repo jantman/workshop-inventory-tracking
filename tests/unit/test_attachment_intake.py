@@ -150,7 +150,7 @@ class TestAddFiles:
                 partial(photos.upload_product_attachment_if_new, product.id),
             )
         assert outcomes[0]['outcome'] == 'refused'
-        assert 'exceeds maximum' in outcomes[0]['reason']
+        assert 'the largest file allowed is' in outcomes[0]['reason']
 
     def test_the_cap_refuses_the_rest(self, photos, product):
         entries = [

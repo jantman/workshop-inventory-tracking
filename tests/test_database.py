@@ -17,6 +17,31 @@ from sqlalchemy.pool import StaticPool
 from config import TestConfig
 from app.database import Base, InventoryItem, MaterialTaxonomy
 
+# What docs/deployment-guide.md tells the owner to set. The e2e server runs
+# against a database configured the way the guide says to configure one.
+DOCUMENTED_MAX_ALLOWED_PACKET = 64 * 1024 * 1024
+
+
+def set_max_allowed_packet(size: int) -> None:
+    """Set the test server's global ``max_allowed_packet``, as root.
+
+    A global only reaches connections opened afterwards, so engines that
+    should see it must be created (or disposed) after this returns. Root
+    rather than a server option because a GitHub Actions service container
+    takes no command arguments, and one mechanism for both is simpler.
+    """
+    from sqlalchemy.engine import make_url
+
+    url = make_url(
+        os.environ.get('SQLALCHEMY_DATABASE_URI') or TestConfig.SQLALCHEMY_DATABASE_URI
+    ).set(username='root', password='test_root_password')
+    engine = create_engine(url)
+    try:
+        with engine.connect() as conn:
+            conn.execute(sa.text(f"SET GLOBAL max_allowed_packet = {int(size)}"))
+    finally:
+        engine.dispose()
+
 
 @pytest.fixture(scope="session")
 def mariadb_testcontainer():
@@ -24,6 +49,7 @@ def mariadb_testcontainer():
     # In CI, use service container - no testcontainer needed
     if os.environ.get('CI') == 'true':
         print("✅ CI detected: Using MariaDB service container")
+        set_max_allowed_packet(DOCUMENTED_MAX_ALLOWED_PACKET)
         yield None  # No container to manage, service container is already running
         return
     
@@ -53,7 +79,8 @@ def mariadb_testcontainer():
         connection_url = container.get_connection_url()
         os.environ['SQLALCHEMY_DATABASE_URI'] = connection_url
         print(f"✅ MariaDB testcontainer ready: {connection_url}")
-        
+        set_max_allowed_packet(DOCUMENTED_MAX_ALLOWED_PACKET)
+
         yield container
 
 
