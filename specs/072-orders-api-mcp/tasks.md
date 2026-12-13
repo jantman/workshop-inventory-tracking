@@ -51,12 +51,12 @@ only.
 
 ## Phase 7: JSON routes (all stories)
 
-- [ ] T019 [US1] Order routes in `app/product/routes.py`: `GET/POST /api/orders`, `GET/PATCH /api/orders/<path:vendor>/<order_number>`, `POST .../lines`, `POST .../receive`; all `@csrf.exempt`
-- [ ] T020 [US4] Purchase routes in `app/product/routes.py`: `GET/POST /api/products/<id>/purchases`, `GET/PATCH/DELETE /api/purchases/<id>`, `GET /api/purchases/outstanding`, `POST /api/purchases/receive`
-- [ ] T021 [US3] Attachment routes in `app/product/routes.py`: GET lists, POST multipart-or-JSON for product and purchase, PUT order; exempt existing upload/delete
-- [ ] T022 [US6] Exempt identifiers and `/api/scan`; add `GET /api/tags/counts`, `POST /api/tags/rename`, `POST /api/categories/rename`; fix the `/api/capture` docstring — `app/product/routes.py`
-- [ ] T023 [US6] `app/main/routes.py`: JSON `{urls, files}` on `POST /api/items/<ja_id>/photos`; status route through new `set_item_active` in the inventory service
-- [ ] T024 Route tests in `tests/unit/test_order_api_routes.py` and `tests/unit/test_attachment_api_routes.py`; CSRF-enabled test in `tests/unit/test_api_csrf_072.py` covering every new/extended JSON write route and that HTML forms (`/products/<id>/purchases/new`, order edit, order receive) still refuse token-less posts
+- [X] T019 [US1] Order routes in `app/product/routes.py`: `GET/POST /api/orders`, `GET/PATCH /api/orders/<path:vendor>/<order_number>`, `POST .../lines`, `POST .../receive`; all `@csrf.exempt`
+- [X] T020 [US4] Purchase routes in `app/product/routes.py`: `GET/POST /api/products/<id>/purchases`, `GET/PATCH/DELETE /api/purchases/<id>`, `GET /api/purchases/outstanding`, `POST /api/purchases/receive`
+- [X] T021 [US3] Attachment routes in `app/product/routes.py`: GET lists, POST multipart-or-JSON for product and purchase, PUT order; exempt existing upload/delete
+- [X] T022 [US6] Exempt identifiers and `/api/scan`; add `GET /api/tags/counts`, `POST /api/tags/rename`, `POST /api/categories/rename`; fix the `/api/capture` docstring — `app/product/routes.py`
+- [X] T023 [US6] `app/main/routes.py`: JSON `{urls, files}` on `POST /api/items/<ja_id>/photos`; status route through new `set_item_active` in the inventory service
+- [X] T024 Route tests in `tests/unit/test_order_api_routes.py` and `tests/unit/test_attachment_api_routes.py`; CSRF-enabled test in `tests/unit/test_api_csrf_072.py` covering every new/extended JSON write route and that HTML forms (`/products/<id>/purchases/new`, order edit, order receive) still refuse token-less posts
 
 ## Phase 8: MCP tools
 
