@@ -59,8 +59,8 @@ No project setup is needed: no new dependency, directory or tool.
 
 ## Phase 6: Polish
 
-- [ ] T019 Run `nox -s tests`, then `nox -s e2e` detached with a 25-minute budget; both must pass and leave the tree clean.
-- [ ] T020 Run `grep -ric "catalogue" README.md docs/ app/ tests/` (must be nothing) and flake8 on the touched files only.
+- [X] T019 Run `nox -s tests`, then `nox -s e2e` detached with a 25-minute budget; both must pass and leave the tree clean.
+- [X] T020 Run `grep -ric "catalogue" README.md docs/ app/ tests/` (must be nothing) and flake8 on the touched files only.
 
 ## Dependencies
 
