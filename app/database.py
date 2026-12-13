@@ -1239,11 +1239,13 @@ class OrderDetails(Base):
     date_added = Column(DateTime, nullable=False, default=utc_now)
     last_modified = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
 
+    # Not passive_deletes: the ORM deletes the bundles itself, so the row's
+    # removal does not depend on the database enforcing ON DELETE CASCADE
+    # (the unit suite's SQLite does not). A handful of rows per order.
     bundles = relationship(
         'OrderBundle',
         back_populates='order_details',
         cascade='all, delete-orphan',
-        passive_deletes=True,
         order_by='OrderBundle.id',
     )
 
