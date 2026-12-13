@@ -12,6 +12,7 @@ import json
 import logging
 import re
 from decimal import Decimal
+from functools import partial
 from typing import Any, List, Optional
 from urllib.parse import unquote, urlparse
 
@@ -49,12 +50,13 @@ from app.models import (
 )
 from app.photo_service import PhotoService
 from app.product import bp
-from app.services.listing_images import store_listing_images
+from app.services.listing_images import add_files, store_listing_images
 from app.utils import internal_id
 from app.utils.batch_move import batch_result, parse_moves
 from app.utils.clock import local_date
+from app.utils.file_intake import entries_from_json, first_refusal, intake_status, outcome_json
 from app.utils.handoff import resolve_product_handoff
-from app.utils.json_ready import json_ready
+from app.utils.json_ready import attachment_json, json_ready
 
 
 logger = logging.getLogger(__name__)
@@ -3060,16 +3062,48 @@ def api_print_product_label(product_id):
         return jsonify({'success': False, 'error': 'Failed to print label'}), 500
 
 
+@bp.route('/api/products/<int:product_id>/attachments', methods=['GET'])
+def api_list_product_attachments(product_id: int):
+    """A product's attachments in display order (072)."""
+    _product_or_404(_get_catalog_service(), product_id)
+    return jsonify({'success': True, 'attachments': _attachments_json('product', product_id)})
+
+
+@bp.route('/api/purchases/<int:purchase_id>/attachments', methods=['GET'])
+def api_list_purchase_attachments(purchase_id: int):
+    """A purchase's attachments in display order (072)."""
+    _purchase_or_404(_get_catalog_service(), purchase_id)
+    return jsonify({'success': True, 'attachments': _attachments_json('purchase', purchase_id)})
+
+
 @bp.route('/api/products/<int:product_id>/attachments', methods=['POST'])
-def api_add_product_attachment(product_id):
-    """Attach a file to a product -- a datasheet, a diagram (FR-034)."""
-    return _upload_attachment('product', product_id)
+@csrf.exempt
+def api_add_product_attachment(product_id: int):
+    """Attach files to a product -- a datasheet, a diagram (FR-034, 072 US3)."""
+    _product_or_404(_get_catalog_service(), product_id)
+    return _upload_attachments('product', product_id)
 
 
 @bp.route('/api/purchases/<int:purchase_id>/attachments', methods=['POST'])
-def api_add_purchase_attachment(purchase_id):
-    """Attach a file to a purchase -- a saved listing, a receipt (FR-034)."""
-    return _upload_attachment('purchase', purchase_id)
+@csrf.exempt
+def api_add_purchase_attachment(purchase_id: int):
+    """Attach files to a purchase -- a saved listing, a receipt (FR-034, 072 US3)."""
+    _purchase_or_404(_get_catalog_service(), purchase_id)
+    return _upload_attachments('purchase', purchase_id)
+
+
+@bp.route('/api/products/<int:product_id>/attachments/order', methods=['PUT'])
+@csrf.exempt
+def api_reorder_product_attachments(product_id: int):
+    """Set the display order of a product's attachments (072 FR-007)."""
+    return _reorder_attachments('product', product_id)
+
+
+@bp.route('/api/purchases/<int:purchase_id>/attachments/order', methods=['PUT'])
+@csrf.exempt
+def api_reorder_purchase_attachments(purchase_id: int):
+    """Set the display order of a purchase's attachments (072 FR-007)."""
+    return _reorder_attachments('purchase', purchase_id)
 
 
 @bp.route('/api/attachments/<int:attachment_id>', methods=['DELETE'])
@@ -3086,39 +3120,83 @@ def api_delete_attachment(attachment_id):
     return '', 204
 
 
-def _upload_attachment(owner: str, owner_id: int):
-    """Shared upload handling for both owners.
+def _purchase_or_404(service: CatalogService, purchase_id: int):
+    """The purchase, or ItemNotFoundError (a 404 under /api/)."""
+    purchase = service.get_purchase(purchase_id)
+    if purchase is None:
+        raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
+    return purchase
+
+
+def _owner_attachments(photos: PhotoService, owner: str, owner_id: int) -> list:
+    if owner == 'product':
+        return photos.get_product_attachments(owner_id)
+    return photos.get_purchase_attachments(owner_id)
+
+
+def _attachments_json(owner: str, owner_id: int) -> List[dict]:
+    with PhotoService(_get_storage_backend()) as photos:
+        return [attachment_json(a) for a in _owner_attachments(photos, owner, owner_id)]
+
+
+def _reorder_attachments(owner: str, owner_id: int):
+    """Shared PUT handling; the service refuses anything but the full set."""
+    body = _json_body()
+    with PhotoService(_get_storage_backend()) as photos:
+        ordered = photos.reorder_attachments(owner, owner_id, body.get('attachment_ids'))
+        return jsonify({'success': True, 'attachments': [attachment_json(a) for a in ordered]})
+
+
+def _upload_attachments(owner: str, owner_id: int):
+    """Shared upload handling for both owners, multipart or JSON (072 R7).
+
+    Multipart sends one or more ``file`` parts; JSON sends
+    ``{urls: [...], files: [{filename, content_base64, content_type?}]}``.
+    Each entry gets its own outcome, and bytes the owner already holds are a
+    duplicate rather than a second copy.
+
+    201 when anything was stored; 400 when nothing was and something was
+    refused; 200 when every entry was a duplicate. A single multipart file that
+    was stored also answers ``attachment`` -- the shape the product page's
+    upload script reads.
 
     An attachment belongs to a product **or** a purchase, never both -- which the
     database enforces, and which this keeps honest by never offering a way to say
     both at once.
     """
-    from app.photo_service import PhotoService
+    if request.files:
+        uploads = [f for f in request.files.getlist('file') if f.filename]
+        if not uploads:
+            return jsonify({'success': False, 'error': 'A file is required'}), 400
+        entries: List[dict] = [
+            {'filename': f.filename, 'data': f.read(), 'content_type': f.mimetype}
+            for f in uploads
+        ]
+        single = len(entries) == 1
+    else:
+        entries = entries_from_json(_json_body())
+        single = False
 
-    uploaded = request.files.get('file')
-    if uploaded is None or not uploaded.filename:
-        return jsonify({'success': False, 'error': 'A file is required'}), 400
+    with PhotoService(_get_storage_backend()) as photos:
+        if owner == 'product':
+            store = partial(photos.upload_product_attachment_if_new, owner_id)
+        else:
+            store = partial(photos.upload_purchase_attachment_if_new, owner_id)
+        outcomes = add_files(entries, store)
+        body: dict = {
+            'results': [outcome_json(o, attachment_json) for o in outcomes],
+            'attachments': [
+                attachment_json(a) for a in _owner_attachments(photos, owner, owner_id)
+            ],
+        }
+        if single and outcomes[0]['outcome'] == 'stored':
+            body['attachment'] = outcomes[0]['stored'].to_dict()
 
-    data = uploaded.read()
-
-    try:
-        with PhotoService(_get_storage_backend()) as photos:
-            if owner == 'product':
-                attachment = photos.upload_product_attachment(
-                    owner_id, data, uploaded.filename, uploaded.mimetype
-                )
-            else:
-                attachment = photos.upload_purchase_attachment(
-                    owner_id, data, uploaded.filename, uploaded.mimetype
-                )
-            payload = attachment.to_dict()
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except RuntimeError as e:
-        current_app.logger.error(f'Attachment upload failed: {e}')
-        return jsonify({'success': False, 'error': 'Attachment upload failed'}), 500
-
-    return jsonify({'success': True, 'attachment': payload}), 201
+    status = intake_status(outcomes)
+    body['success'] = status != 400
+    if status == 400:
+        body['error'] = first_refusal(outcomes)
+    return jsonify(body), status
 
 
 @bp.route('/api/products/<int:product_id>/identifiers', methods=['POST'])
