@@ -248,7 +248,7 @@ class TestUploadPhoto:
 
         call_args = session.post.call_args
         assert call_args.args[0] == 'http://example.test/api/items/JA000001/photos'
-        assert 'files' not in call_args.kwargs  # JSON, not multipart: no CSRF token needed
+        assert 'files' not in call_args.kwargs  # JSON, not multipart
         sent = _sent_file(session)
         assert sent['filename'] == 'sample.jpg'
         assert base64.b64decode(sent['content_base64']) == b'\xff\xd8\xff\xe0fake-jpeg-data'

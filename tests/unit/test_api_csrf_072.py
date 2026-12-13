@@ -6,8 +6,8 @@ production setting -- and send no token at all. Every JSON write route that
 072 added or extended must still succeed; the HTML form routes must still
 refuse with Flask-WTF's 400.
 
-The attachment upload routes take a multipart body as well as JSON, and since
-073 need no token for either. The item photo upload's multipart form still does.
+The attachment and item photo upload routes take a multipart body as well as
+JSON, and need no token for either.
 
 Author: Jason Antman, 2026.
 """
@@ -208,15 +208,13 @@ class TestFormsStillRefuseWithoutAToken:
         assert got['outstanding_count'] == 1
 
 
-class TestMultipartUploadsAndTheToken:
-    """The item photo route is exempt for JSON; its multipart branch is the web
-    page's, and a cross-site page can send multipart without a preflight.
-    The attachment routes dropped the same check in 073."""
+class TestMultipartUploadsNeedNoToken:
+    """The upload routes are exempt for multipart as they are for JSON: a
+    script posts a local file with no token. The pages still send theirs."""
 
     @pytest.mark.parametrize('owner', ['products', 'purchases'])
     def test_an_attachment_upload_may_still_carry_one(self, csrf_client, token, order,
                                                       product, owner):
-        """The product page sends its token; the exempt route ignores it."""
         owner_id = product.id if owner == 'products' else order['lines'][0]['purchase_id']
         with_token = csrf_client.post(
             f'/api/{owner}/{owner_id}/attachments', data=upload(png_bytes()),
@@ -224,18 +222,21 @@ class TestMultipartUploadsAndTheToken:
         )
         assert with_token.status_code == 201
 
-    def test_item_photo_upload(self, csrf_client, token, item):
+    @pytest.mark.parametrize('field', ['file', 'photo'])
+    def test_item_photo_upload(self, csrf_client, item, field):
         url = f'/api/items/{item}/photos'
-        without = csrf_client.post(url, data={'photo': (io.BytesIO(png_bytes()), 'p.png')},
+        without = csrf_client.post(url, data={field: (io.BytesIO(png_bytes()), 'p.png')},
                                    content_type='multipart/form-data')
-        assert refused_for_csrf(without)
-        assert csrf_client.get(url).get_json()['photos'] == []
+        assert without.status_code == 200
+        assert len(csrf_client.get(url).get_json()['photos']) == 1
 
+    def test_an_item_photo_upload_may_still_carry_one(self, csrf_client, token, item):
         with_token = csrf_client.post(
-            url, data={'photo': (io.BytesIO(png_bytes()), 'p.png')},
+            f'/api/items/{item}/photos',
+            data={'photo': (io.BytesIO(png_bytes()), 'p.png')},
             content_type='multipart/form-data', headers={'X-CSRFToken': token},
         )
-        assert with_token.status_code in (200, 201)
+        assert with_token.status_code == 200
 
 
 class TestJsonWritesRefuseOtherBodies:

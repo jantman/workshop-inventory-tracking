@@ -437,8 +437,7 @@ class WorkshopInventoryClient:
 
         POSTs a JSON request to ``/api/items/<ja_id>/photos`` carrying
         the file base64-encoded (``{files: [{filename, content_base64,
-        content_type}]}``). JSON rather than multipart because the
-        multipart upload is the web page's and needs its CSRF token.
+        content_type}]}``).
 
         **Arguments**
 

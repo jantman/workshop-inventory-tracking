@@ -2981,15 +2981,10 @@ def upload_photo(ja_id):
     Multipart takes one ``file`` (or ``photo``) part. A JSON body (072) takes
     ``{urls: [...], files: [{filename, content_base64, content_type?}]}`` and
     answers ``{results, photos}``: 201 when anything was stored, 400 when
-    nothing was.
+    nothing was. Neither form needs a CSRF token.
     """
     if request.is_json:
         return _add_item_photos_json(ja_id)
-    # The route is exempt for its JSON callers; the browser's multipart upload
-    # carries the token and must still be checked (outside the try below,
-    # which would turn the CSRF refusal into a 500).
-    if current_app.config.get('WTF_CSRF_ENABLED', True):
-        csrf.protect()
     try:
         from app.photo_service import PhotoService
         

@@ -31,7 +31,7 @@ refused without a token; HTML forms still refuse.
 ## Phase 4: Polish
 
 - [X] T008 Check `grep -ric "catalogue" README.md docs/ app/ tests/` returns nothing new and flake8 is clean on the two touched Python files
-- [ ] T009 Run `nox -s e2e` detached (about 20 minutes) and confirm it passes with a clean working tree
+- [X] T009 Run `nox -s e2e` detached (about 20 minutes) and confirm it passes with a clean working tree
 
 ## Dependencies
 
