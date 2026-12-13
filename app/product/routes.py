@@ -3156,7 +3156,8 @@ def _upload_attachments(owner: str, owner_id: int):
     Multipart sends one or more ``file`` parts; JSON sends
     ``{urls: [...], files: [{filename, content_base64, content_type?}]}``.
     Each entry gets its own outcome, and bytes the owner already holds are a
-    duplicate rather than a second copy.
+    duplicate rather than a second copy. Neither form needs a CSRF token: a
+    script posts a local file as multipart just as the product page does (073).
 
     201 when anything was stored; 400 when nothing was and something was
     refused; 200 when every entry was a duplicate. A single multipart file that
@@ -3168,10 +3169,6 @@ def _upload_attachments(owner: str, owner_id: int):
     both at once.
     """
     if request.files:
-        # The route is exempt for its JSON callers; the browser's multipart
-        # upload carries the token and must still be checked.
-        if current_app.config.get("WTF_CSRF_ENABLED", True):
-            csrf.protect()
         uploads = [f for f in request.files.getlist('file') if f.filename]
         if not uploads:
             return jsonify({'success': False, 'error': 'A file is required'}), 400
