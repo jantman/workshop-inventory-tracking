@@ -22,7 +22,7 @@ from app.mcp.tools import TOOLS, ToolError, check_arguments, get_tool
 # Imported for their side effect: each module registers its tools, in the
 # order tools/list presents them.
 from app.mcp import (  # noqa: E402,F401
-    item_tools, product_tools, order_tools, lookup_tools,
+    item_tools, product_tools, order_tools, attachment_tools, lookup_tools,
 )
 
 SUPPORTED_PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26')

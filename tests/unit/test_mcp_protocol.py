@@ -18,12 +18,22 @@ CONTRACT_TOOLS = {
     'set_product_stock_flag', 'move_products', 'print_product_labels',
     'list_label_types', 'list_materials', 'list_item_types_and_shapes', 'list_locations',
     'list_product_categories',
+    # 072
+    'record_order', 'add_order_lines', 'list_orders', 'get_order', 'edit_order',
+    'receive_order', 'receive_purchases', 'list_outstanding_purchases', 'list_purchases',
+    'record_purchase', 'edit_purchase', 'delete_purchase',
+    'add_attachments', 'list_attachments', 'delete_attachment', 'reorder_attachments',
+    'add_item_photos', 'list_item_photos', 'delete_item_photo', 'copy_item_photos',
+    'add_product_identifier', 'remove_product_identifier', 'capture_listing',
+    'resolve_scan', 'list_tags', 'rename_tag', 'rename_category', 'set_item_active',
 }
 
 READ_ONLY_TOOLS = {
     'search_items', 'get_item', 'find_stock', 'search_products', 'get_product',
     'get_reorder_list', 'list_label_types', 'list_materials', 'list_item_types_and_shapes',
     'list_locations', 'list_product_categories',
+    'list_orders', 'get_order', 'list_outstanding_purchases', 'list_purchases',
+    'list_attachments', 'list_item_photos', 'resolve_scan', 'list_tags',
 }
 
 
@@ -117,7 +127,7 @@ class TestToolsList:
     def test_lists_every_contract_tool(self, client):
         tools = rpc(client, 'tools/list').get_json()['result']['tools']
         names = [t['name'] for t in tools]
-        assert len(names) == 24
+        assert len(names) == 52
         assert set(names) == CONTRACT_TOOLS
 
     def test_each_tool_is_described(self, client):
@@ -194,3 +204,18 @@ class TestToolsCall:
         result = call(client, 'list_label_types')
         assert result['isError'] is True
         assert 'database on fire' in result['structuredContent']['error']
+
+
+@pytest.mark.unit
+def test_072_markers(client):
+    tools = {t['name']: t['annotations'] for t in rpc(client, 'tools/list').get_json()['result']['tools']}
+    for name in ('delete_purchase', 'delete_attachment', 'delete_item_photo',
+                 'remove_product_identifier'):
+        assert tools[name]['destructiveHint'] is True, name
+    for name in ('edit_order', 'edit_purchase', 'reorder_attachments', 'rename_tag',
+                 'rename_category', 'set_item_active'):
+        assert tools[name]['idempotentHint'] is True, name
+        assert tools[name]['destructiveHint'] is False, name
+    for name in ('record_order', 'receive_order', 'add_attachments', 'capture_listing'):
+        assert tools[name]['destructiveHint'] is False, name
+        assert 'idempotentHint' not in tools[name], name
