@@ -26,6 +26,7 @@ from app.main.routes import (
     _process_item_creation,
     _shorten_from_form,
 )
+from app.exceptions import StorageError, ValidationError
 from app.models import ItemShape, ItemType, ThreadHandedness, ThreadSeries
 from app.mcp.tools import (
     PAGING_PROPERTIES,
@@ -497,3 +498,26 @@ def print_item_labels(args: dict) -> dict:
         except Exception as e:
             failed.append({'ja_id': ja_id, 'error': f'Failed to print label: {e}'})
     return label_outcome(printed, failed)
+
+
+@tool(
+    name='set_item_active',
+    title='Set an item active or inactive',
+    description=(
+        'Mark an inventory item active (in stock) or inactive (used up, gone), as the '
+        'item page\'s status toggle does. Never creates a second active row.'
+    ),
+    input_schema=schema({'ja_id': JA_ID, 'active': boolean('True for active.')},
+                        required=('ja_id', 'active')),
+    read_only=False,
+    idempotent=True,
+)
+def set_item_active(args: dict) -> dict:
+    ja_id = _ja_id(args['ja_id'])
+    try:
+        item = _get_inventory_service().set_item_active(ja_id, args['active'])
+    except (ValidationError, StorageError) as e:
+        raise ToolError(e.message)
+    if item is None:
+        raise ToolError(f'Item {ja_id} not found')
+    return {'item': item_detail(item)}

@@ -89,6 +89,42 @@
 </div>
 {% endif %}
 
+{% if order_details %}
+{# 072 FR-065. What the order as a whole cost, beyond its lines: recorded with
+   the order (API or MCP), shown only when there is any. Bundles are priced
+   here; the lines that make one up name it in the Bundle column. #}
+<div class="card mb-3" id="order-details">
+    <div class="card-header"><i class="bi bi-receipt"></i> Order details</div>
+    <div class="card-body">
+        <dl class="row mb-0">
+            {% for key, label in [('total', 'Total'), ('shipping', 'Shipping'),
+                                  ('tax', 'Tax / duty'), ('fees', 'Fees')] %}
+            {% if order_details[key] is not none %}
+            <dt class="col-sm-3">{{ label }}</dt>
+            <dd class="col-sm-9" id="order-details-{{ key }}">{{ order_details[key] }}</dd>
+            {% endif %}
+            {% endfor %}
+            {% if order_details.notes %}
+            <dt class="col-sm-3">Notes</dt>
+            <dd class="col-sm-9" id="order-details-notes">{{ order_details.notes }}</dd>
+            {% endif %}
+            {% if order_details.bundles %}
+            <dt class="col-sm-3">Bundles</dt>
+            <dd class="col-sm-9 mb-0">
+                <ul class="list-unstyled mb-0" id="order-bundles">
+                    {% for bundle in order_details.bundles %}
+                    <li class="order-bundle" data-label="{{ bundle.label }}">
+                        {{ bundle.label }}{% if bundle.price is not none %} — {{ bundle.price }}{% endif %}
+                    </li>
+                    {% endfor %}
+                </ul>
+            </dd>
+            {% endif %}
+        </dl>
+    </div>
+</div>
+{% endif %}
+
 {# 060. One set of checkboxes drives both actions: labels for every ticked
    line's product, and a receipt for every ticked line still outstanding. The
    checkboxes sit in the table but belong to the receive form through their
@@ -107,6 +143,7 @@
                 <th>Product</th>
                 <th class="text-end">Qty</th>
                 <th class="text-end">Unit price</th>
+                {% if show_bundles %}<th>Bundle</th>{% endif %}
                 <th>State</th>
                 {% if details_checklist %}<th>Details</th>{% endif %}
                 <th class="text-end">Receive</th>
@@ -185,6 +222,9 @@
                     </div>
                     {% endif -%}
                 </td>
+                {% if show_bundles %}
+                <td class="line-bundle">{{ purchase.bundle_label or '' }}</td>
+                {% endif %}
                 <td>
                     {% if purchase.is_outstanding %}
                     <span class="badge text-bg-warning">outstanding</span>
@@ -252,8 +292,9 @@
 </div>
 
 <p class="small text-body-secondary mb-0">
-    This page is worked out from the purchases each time you open it — nothing
-    about the order is stored separately, so it cannot fall out of step with them.
+    The lines are worked out from the purchases each time you open this page, so
+    they cannot fall out of step with them.{% if order_details %} Only the order
+    details above are stored with the order itself.{% endif %}
 </p>
 
 {{ bulk_label_modal('orderBulkLabelPrintingModal', 'order-bulk', 'product', 'products') }}

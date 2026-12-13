@@ -292,7 +292,8 @@ class TestApiClientUploadPhoto:
         upload_result = client.upload_photo(ja_id, file_path=sample_image_path)
 
         assert upload_result.success is True, upload_result.errors
-        assert upload_result.http_status == 200
+        # The JSON photo route answers 201 Created for a stored entry.
+        assert upload_result.http_status == 201
         assert upload_result.photo is not None
         assert 'id' in upload_result.photo
 

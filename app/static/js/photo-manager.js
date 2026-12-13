@@ -349,14 +349,19 @@ const PhotoManager = {
                 formData.append('photo', photo.file);
                 
                 try {
-                    const response = await fetch(`/api/items/${this.currentItemId}/photos`, {
+                    // csrfFetch: the route is CSRF-exempt for JSON callers
+                    // only; a multipart upload must carry the token.
+                    const response = await csrfFetch(`/api/items/${this.currentItemId}/photos`, {
                         method: 'POST',
                         body: formData
                     });
                     
                     if (!response.ok) {
-                        const errorData = await response.json();
-                        throw new Error(errorData.message || 'Upload failed');
+                        // A CSRF refusal is Flask's HTML 400, not JSON.
+                        const errorData = await response.json().catch(() => null);
+                        throw new Error(errorData
+                            ? (errorData.message || errorData.error || 'Upload failed')
+                            : 'Upload refused; reload the page and try again');
                     }
                     
                     const result = await response.json();

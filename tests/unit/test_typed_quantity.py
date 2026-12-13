@@ -113,19 +113,13 @@ class TestSettingAnAbsoluteQuantity:
         assert response.get_json()['success'] is False
         assert service.get_product(product.id).quantity == 7
 
-    def test_a_fractional_count_is_truncated_rather_than_refused(self, client, service):
-        """Recorded because it surprised us, not because it is wanted.
+    def test_a_fractional_count_is_refused(self, client, service):
+        """A JSON 2.5 is refused rather than truncated to 2.
 
-        ``_validate_quantity`` coerces with ``int()``, so 2.5 becomes 2 without
-        complaint. Nothing sends a fraction: the Stock card only sends the
-        integer parse of a string it has already matched against ``^\\d+$``, and
-        a fractional entry is refused in the browser with a message (FR-007) --
-        ``tests/e2e/test_typed_quantity.py`` covers that.
-
-        Left alone deliberately. The validator is shared with product creation
-        and editing, where quantities arrive as form strings, so tightening it
-        here would be a change to two paths that did not ask for one in order to
-        guard against a client that does not exist (research.md, section 2).
+        The browser never sends one (the Stock card sends the integer parse of
+        a string it matched against ``^\\d+$``; ``tests/e2e/test_typed_quantity.py``
+        covers its own refusal), but API and MCP clients do. Form strings read
+        as before: ``app.utils.numbers.whole_number``.
         """
         product = service.create_product(description='Resistor', quantity=7)
 
@@ -133,8 +127,8 @@ class TestSettingAnAbsoluteQuantity:
             f'/api/products/{product.id}/quantity', json={'quantity': 2.5}
         )
 
-        assert response.status_code == 200
-        assert service.get_product(product.id).quantity == 2
+        assert response.status_code == 400
+        assert service.get_product(product.id).quantity == 7
 
 
 class TestReceivedTotal:

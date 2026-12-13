@@ -9,6 +9,7 @@ dependencies.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import mimetypes
 import sys
@@ -434,9 +435,10 @@ class WorkshopInventoryClient:
     ) -> UploadPhotoResult:
         """Upload a photo for the given item.
 
-        POSTs a ``multipart/form-data`` request to
-        ``/api/items/<ja_id>/photos`` with the file in the ``file``
-        field.
+        POSTs a JSON request to ``/api/items/<ja_id>/photos`` carrying
+        the file base64-encoded (``{files: [{filename, content_base64,
+        content_type}]}``). JSON rather than multipart because the
+        multipart upload is the web page's and needs its CSRF token.
 
         **Arguments**
 
@@ -503,25 +505,37 @@ class WorkshopInventoryClient:
             or 'application/octet-stream'
         )
 
-        files = {'file': (filename, file_data, content_type)}
-
         response = self.session.post(
             f'{self.base_url}/api/items/{ja_id}/photos',
-            files=files,
+            json={'files': [{
+                'filename': filename,
+                'content_base64': base64.b64encode(file_data).decode('ascii'),
+                'content_type': content_type,
+            }]},
             timeout=self.timeout,
         )
         body = self._safe_json(response)
+
+        # The answer is ``{success, results: [one outcome], photos}``; the
+        # one entry's outcome carries the stored photo or the refusal.
+        results = body.get('results')
+        outcome: dict[str, Any] = (
+            results[0] if isinstance(results, list) and results
+            and isinstance(results[0], dict) else {}
+        )
+        photo = outcome.get('photo')
 
         # HTTP error → never report success, regardless of body content.
         if response.status_code >= 400:
             success = False
         else:
-            success = bool(body.get('success', False))
+            success = bool(body.get('success', False)) and outcome.get('outcome') == 'stored'
 
         errors: list[dict[str, Any]] = []
         if not success:
             err_msg = (
-                body.get('error')
+                outcome.get('reason')
+                or body.get('error')
                 or body.get('message')
                 or f'HTTP {response.status_code}'
             )
@@ -529,7 +543,7 @@ class WorkshopInventoryClient:
 
         return UploadPhotoResult(
             success=success,
-            photo=body.get('photo') if isinstance(body.get('photo'), dict) else None,
+            photo=photo if success and isinstance(photo, dict) else None,
             errors=errors,
             http_status=response.status_code,
             raw=body,

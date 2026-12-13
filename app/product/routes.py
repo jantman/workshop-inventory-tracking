@@ -12,6 +12,7 @@ import json
 import logging
 import re
 from decimal import Decimal
+from functools import partial
 from typing import Any, List, Optional
 from urllib.parse import unquote, urlparse
 
@@ -24,6 +25,7 @@ from app.catalog_service import (
     DETAIL_FIELD_MAX_LENGTHS,
     DIGIKEY_ORDER_VENDOR,
     DIGIKEY_VENDOR,
+    KEEP,
     MCMASTER_ORDER_VENDOR,
     MCMASTER_VENDOR,
     VENDOR_SCOPED_TYPES,
@@ -49,11 +51,13 @@ from app.models import (
 )
 from app.photo_service import PhotoService
 from app.product import bp
-from app.services.listing_images import store_listing_images
+from app.services.listing_images import add_files, store_listing_images
 from app.utils import internal_id
 from app.utils.batch_move import batch_result, parse_moves
 from app.utils.clock import local_date
+from app.utils.file_intake import entries_from_json, first_refusal, intake_status, outcome_json
 from app.utils.handoff import resolve_product_handoff
+from app.utils.json_ready import attachment_json, json_ready
 
 
 logger = logging.getLogger(__name__)
@@ -895,12 +899,10 @@ def api_capture():
     ``product_capture`` forwards, and answering 409 with the assessment when the
     capture would otherwise have guessed.
 
-    **This is the only CSRF exemption the product catalog adds**, and the only
-    one it needs. (It is not the only one in the application: app/main/routes.py
-    carries fourteen pre-existing ones, which this feature neither added nor
-    audited. The planning documents assert this would be the sole exemption in
-    the app; that was mistaken about the existing code, and the claim is recorded
-    accurately here instead.)
+    **CSRF-exempt.** It was the catalog's first exemption; since feature 072
+    every JSON write route here is exempt too, so a script or an agent on the
+    LAN can call the API without first scraping a token from a page. The HTML
+    form routes keep CSRF protection.
 
     The extension composes its submission outside this application, so a CSRF
     token cannot travel with it. The exemption is proportionate under the
@@ -1899,6 +1901,8 @@ def order_detail(vendor, order_number):
         details_missing=details_missing,
         products_total=len(product_ids),
         listing_url=listing_url,
+        order_details=service.get_order_details(vendor, order_number) if lines else None,
+        show_bundles=any(line.bundle_label for line in lines),
     )
 
 
@@ -2690,6 +2694,7 @@ def api_search_products():
 
 
 @bp.route('/api/scan', methods=['POST'])
+@csrf.exempt
 def api_scan():
     """Resolve a scan to a product, an offer to create one, a search, or an
     inventory item when the scan is a JA ID.
@@ -3059,19 +3064,52 @@ def api_print_product_label(product_id):
         return jsonify({'success': False, 'error': 'Failed to print label'}), 500
 
 
+@bp.route('/api/products/<int:product_id>/attachments', methods=['GET'])
+def api_list_product_attachments(product_id: int):
+    """A product's attachments in display order (072)."""
+    _product_or_404(_get_catalog_service(), product_id)
+    return jsonify({'success': True, 'attachments': _attachments_json('product', product_id)})
+
+
+@bp.route('/api/purchases/<int:purchase_id>/attachments', methods=['GET'])
+def api_list_purchase_attachments(purchase_id: int):
+    """A purchase's attachments in display order (072)."""
+    _purchase_or_404(_get_catalog_service(), purchase_id)
+    return jsonify({'success': True, 'attachments': _attachments_json('purchase', purchase_id)})
+
+
 @bp.route('/api/products/<int:product_id>/attachments', methods=['POST'])
-def api_add_product_attachment(product_id):
-    """Attach a file to a product -- a datasheet, a diagram (FR-034)."""
-    return _upload_attachment('product', product_id)
+@csrf.exempt
+def api_add_product_attachment(product_id: int):
+    """Attach files to a product -- a datasheet, a diagram (FR-034, 072 US3)."""
+    _product_or_404(_get_catalog_service(), product_id)
+    return _upload_attachments('product', product_id)
 
 
 @bp.route('/api/purchases/<int:purchase_id>/attachments', methods=['POST'])
-def api_add_purchase_attachment(purchase_id):
-    """Attach a file to a purchase -- a saved listing, a receipt (FR-034)."""
-    return _upload_attachment('purchase', purchase_id)
+@csrf.exempt
+def api_add_purchase_attachment(purchase_id: int):
+    """Attach files to a purchase -- a saved listing, a receipt (FR-034, 072 US3)."""
+    _purchase_or_404(_get_catalog_service(), purchase_id)
+    return _upload_attachments('purchase', purchase_id)
+
+
+@bp.route('/api/products/<int:product_id>/attachments/order', methods=['PUT'])
+@csrf.exempt
+def api_reorder_product_attachments(product_id: int):
+    """Set the display order of a product's attachments (072 FR-007)."""
+    return _reorder_attachments('product', product_id)
+
+
+@bp.route('/api/purchases/<int:purchase_id>/attachments/order', methods=['PUT'])
+@csrf.exempt
+def api_reorder_purchase_attachments(purchase_id: int):
+    """Set the display order of a purchase's attachments (072 FR-007)."""
+    return _reorder_attachments('purchase', purchase_id)
 
 
 @bp.route('/api/attachments/<int:attachment_id>', methods=['DELETE'])
+@csrf.exempt
 def api_delete_attachment(attachment_id):
     """Remove an attachment, and its bytes if nothing else references them."""
     from app.photo_service import PhotoService
@@ -3085,42 +3123,91 @@ def api_delete_attachment(attachment_id):
     return '', 204
 
 
-def _upload_attachment(owner: str, owner_id: int):
-    """Shared upload handling for both owners.
+def _purchase_or_404(service: CatalogService, purchase_id: int):
+    """The purchase, or ItemNotFoundError (a 404 under /api/)."""
+    purchase = service.get_purchase(purchase_id)
+    if purchase is None:
+        raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
+    return purchase
+
+
+def _owner_attachments(photos: PhotoService, owner: str, owner_id: int) -> list:
+    if owner == 'product':
+        return photos.get_product_attachments(owner_id)
+    return photos.get_purchase_attachments(owner_id)
+
+
+def _attachments_json(owner: str, owner_id: int) -> List[dict]:
+    with PhotoService(_get_storage_backend()) as photos:
+        return [attachment_json(a) for a in _owner_attachments(photos, owner, owner_id)]
+
+
+def _reorder_attachments(owner: str, owner_id: int):
+    """Shared PUT handling; the service refuses anything but the full set."""
+    body = _json_body()
+    with PhotoService(_get_storage_backend()) as photos:
+        ordered = photos.reorder_attachments(owner, owner_id, body.get('attachment_ids'))
+        return jsonify({'success': True, 'attachments': [attachment_json(a) for a in ordered]})
+
+
+def _upload_attachments(owner: str, owner_id: int):
+    """Shared upload handling for both owners, multipart or JSON (072 R7).
+
+    Multipart sends one or more ``file`` parts; JSON sends
+    ``{urls: [...], files: [{filename, content_base64, content_type?}]}``.
+    Each entry gets its own outcome, and bytes the owner already holds are a
+    duplicate rather than a second copy.
+
+    201 when anything was stored; 400 when nothing was and something was
+    refused; 200 when every entry was a duplicate. A single multipart file that
+    was stored also answers ``attachment`` -- the shape the product page's
+    upload script reads.
 
     An attachment belongs to a product **or** a purchase, never both -- which the
     database enforces, and which this keeps honest by never offering a way to say
     both at once.
     """
-    from app.photo_service import PhotoService
+    if request.files:
+        # The route is exempt for its JSON callers; the browser's multipart
+        # upload carries the token and must still be checked.
+        if current_app.config.get("WTF_CSRF_ENABLED", True):
+            csrf.protect()
+        uploads = [f for f in request.files.getlist('file') if f.filename]
+        if not uploads:
+            return jsonify({'success': False, 'error': 'A file is required'}), 400
+        entries: List[dict] = [
+            {'filename': f.filename, 'data': f.read(), 'content_type': f.mimetype}
+            for f in uploads
+        ]
+        single = len(entries) == 1
+    else:
+        entries = entries_from_json(_json_body())
+        single = False
 
-    uploaded = request.files.get('file')
-    if uploaded is None or not uploaded.filename:
-        return jsonify({'success': False, 'error': 'A file is required'}), 400
+    with PhotoService(_get_storage_backend()) as photos:
+        if owner == 'product':
+            store = partial(photos.upload_product_attachment_if_new, owner_id)
+        else:
+            store = partial(photos.upload_purchase_attachment_if_new, owner_id)
+        outcomes = add_files(entries, store)
+        body: dict = {
+            'results': [outcome_json(o, attachment_json, 'attachment') for o in outcomes],
+            'attachments': [
+                attachment_json(a) for a in _owner_attachments(photos, owner, owner_id)
+            ],
+        }
+        if single and outcomes[0]['outcome'] == 'stored':
+            body['attachment'] = outcomes[0]['stored'].to_dict()
 
-    data = uploaded.read()
-
-    try:
-        with PhotoService(_get_storage_backend()) as photos:
-            if owner == 'product':
-                attachment = photos.upload_product_attachment(
-                    owner_id, data, uploaded.filename, uploaded.mimetype
-                )
-            else:
-                attachment = photos.upload_purchase_attachment(
-                    owner_id, data, uploaded.filename, uploaded.mimetype
-                )
-            payload = attachment.to_dict()
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    except RuntimeError as e:
-        current_app.logger.error(f'Attachment upload failed: {e}')
-        return jsonify({'success': False, 'error': 'Attachment upload failed'}), 500
-
-    return jsonify({'success': True, 'attachment': payload}), 201
+    status = intake_status(outcomes)
+    body['success'] = status != 400
+    if status == 400:
+        body['error'] = first_refusal(outcomes)
+    return jsonify(body), status
 
 
 @bp.route('/api/products/<int:product_id>/identifiers', methods=['POST'])
+@csrf.exempt
 def api_add_identifier(product_id):
     """Attach a coded name to a product (FR-007, FR-010)."""
     service = _get_catalog_service()
@@ -3149,6 +3236,7 @@ def api_add_identifier(product_id):
 
 
 @bp.route('/api/products/<int:product_id>/identifiers/<int:identifier_id>', methods=['DELETE'])
+@csrf.exempt
 def api_remove_identifier(product_id, identifier_id):
     """Detach a coded name. The product itself survives losing every name."""
     service = _get_catalog_service()
@@ -3160,3 +3248,293 @@ def api_remove_identifier(product_id, identifier_id):
         )
 
     return '', 204
+
+
+# --- 072: the JSON API for orders, purchases, tags and categories -----------
+#
+# Every route here is CSRF-exempt: it is called by scripts and agents on the
+# LAN, not by a page that holds a token. Refusals are ValidationError and
+# ItemNotFoundError, answered by the central handlers (400 and 404 under /api/).
+
+_MONEY_KEYS = frozenset({'unit_price', 'pack_price', 'total', 'shipping', 'tax', 'fees', 'price'})
+
+
+def _money_as_text(value: Any) -> Any:
+    """``value`` with every JSON number under a money key turned into its text.
+
+    The services take money as Decimal-parseable text and refuse a float, so a
+    JSON ``1.25`` must reach them as ``'1.25'``. Walks dicts and lists, so line,
+    details and bundle prices are all covered.
+    """
+    if isinstance(value, dict):
+        return {
+            key: (str(entry) if key in _MONEY_KEYS and isinstance(entry, (int, float))
+                  and not isinstance(entry, bool) else _money_as_text(entry))
+            for key, entry in value.items()
+        }
+    if isinstance(value, list):
+        return [_money_as_text(entry) for entry in value]
+    return value
+
+
+def _json_body(allowed: Optional[frozenset] = None) -> dict:
+    """The request's JSON object, money as text; unknown keys refused by name.
+
+    Raises:
+        ValidationError: The request is not ``application/json``, the body is
+            not a JSON object, or it carries a key not in
+            ``allowed`` (when given).
+    """
+    # These routes are CSRF-exempt, so the content type is the guard: a
+    # cross-site page can send a form or text/plain body without a preflight,
+    # but not application/json. An empty JSON body still means "no fields".
+    if not request.is_json:
+        raise ValidationError(
+            'Request body must be JSON (Content-Type: application/json)', field='body'
+        )
+    body = request.get_json(silent=True)
+    if body is None and not request.get_data():
+        body = {}
+    if not isinstance(body, dict):
+        raise ValidationError('Request body must be a JSON object', field='body')
+    if allowed is not None:
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise ValidationError(f"Unknown field: {unknown[0]}", field=unknown[0])
+    return _money_as_text(body)
+
+
+def _receive_json(result: dict) -> dict:
+    """A ReceiveResult as JSON: its products as their dicts."""
+    result = dict(result)
+    result['products'] = [product.to_dict() for product in result['products']]
+    return json_ready(result)
+
+
+def _order_lines_json(service: CatalogService, purchase_ids: List[int]) -> list:
+    return json_ready(service.get_purchase_lines(purchase_ids))
+
+
+_ORDER_CREATE_FIELDS = frozenset({
+    'vendor', 'order_number', 'order_date', 'order_reference', 'details', 'lines',
+})
+_ORDER_PATCH_FIELDS = frozenset({'order_number', 'order_date', 'order_reference', 'details'})
+
+
+@bp.route('/api/orders', methods=['GET'])
+def api_list_orders():
+    """Orders, most recent first; ``?status=open|complete&vendor=`` (072 US1)."""
+    service = _get_catalog_service()
+    orders = service.list_orders(
+        status=request.args.get('status'), vendor=request.args.get('vendor')
+    )
+    return jsonify({'success': True, 'orders': json_ready(orders)})
+
+
+@bp.route('/api/orders', methods=['POST'])
+@csrf.exempt
+def api_record_order():
+    """Record a whole order in one call: every line is written, or none (072 US1)."""
+    body = _json_body(_ORDER_CREATE_FIELDS)
+    order = _get_catalog_service().record_order(
+        body.get('vendor'),
+        body.get('order_number'),
+        order_date=body.get('order_date'),
+        order_reference=body.get('order_reference'),
+        lines=body.get('lines'),
+        details=body.get('details'),
+    )
+    return jsonify({'success': True, 'order': json_ready(order)}), 201
+
+
+@bp.route('/api/orders/<path:vendor>/<order_number>/lines', methods=['POST'])
+@csrf.exempt
+def api_add_order_lines(vendor: str, order_number: str):
+    """Add lines to an existing order, all or none (072 US1)."""
+    body = _json_body(frozenset({'lines', 'details'}))
+    order = _get_catalog_service().add_order_lines(
+        vendor, order_number, body.get('lines'), details=body.get('details')
+    )
+    return jsonify({'success': True, 'order': json_ready(order)}), 201
+
+
+@bp.route('/api/orders/<path:vendor>/<order_number>/receive', methods=['POST'])
+@csrf.exempt
+def api_receive_order(vendor: str, order_number: str):
+    """Receive an order's lines; no ``lines`` receives every outstanding one (072 US2)."""
+    body = _json_body(frozenset({'received_date', 'lines'}))
+    result = _get_catalog_service().receive_order(
+        vendor, order_number, lines=body.get('lines'), received_date=body.get('received_date')
+    )
+    return jsonify({'success': True, **_receive_json(result)})
+
+
+@bp.route('/api/orders/<path:vendor>/<order_number>', methods=['GET'])
+def api_get_order(vendor: str, order_number: str):
+    """One order with its details and lines; 404 when it has no lines (072 US1)."""
+    order = _get_catalog_service().get_order(vendor, order_number)
+    return jsonify({'success': True, 'order': json_ready(order)})
+
+
+@bp.route('/api/orders/<path:vendor>/<order_number>', methods=['PATCH'])
+@csrf.exempt
+def api_update_order(vendor: str, order_number: str):
+    """Correct an order's number, date, reference and details (072 US1).
+
+    A key the body leaves out is left alone on every line; an explicit null
+    clears it.
+    """
+    service = _get_catalog_service()
+    body = _json_body(_ORDER_PATCH_FIELDS)
+    current = service.get_order(vendor, order_number)
+
+    new_number = body['order_number'] if 'order_number' in body else current['order_number']
+    updated = service.update_order(
+        vendor,
+        order_number,
+        new_number,
+        order_date=body.get('order_date', KEEP),
+        order_reference=body.get('order_reference', KEEP),
+        details=body.get('details'),
+    )
+    if not updated:
+        raise ItemNotFoundError(f"No {vendor} order {order_number}", item_id=order_number)
+
+    order = service.get_order(vendor, str(new_number).strip())
+    return jsonify({'success': True, 'order': json_ready(order)})
+
+
+_PURCHASE_CREATE_FIELDS = frozenset({
+    'packs', 'pack_size', 'pack_price', 'vendor', 'vendor_item_id', 'listing_title',
+    'listing_url', 'order_date', 'received_date', 'quantity', 'unit_price', 'order_reference',
+    'supplier_order_reference', 'notes', 'order_line_number',
+})
+_PURCHASE_PATCH_FIELDS = frozenset({
+    'vendor', 'vendor_item_id', 'listing_title', 'listing_url', 'order_date',
+    'received_date', 'quantity', 'unit_price', 'pack_size', 'pack_price',
+    'order_reference', 'supplier_order_reference', 'order_line_number', 'notes',
+    'bundle_label',
+})
+
+
+@bp.route('/api/products/<int:product_id>/purchases', methods=['GET'])
+def api_list_product_purchases(product_id: int):
+    """A product's purchases, oldest first (072 US4)."""
+    service = _get_catalog_service()
+    _product_or_404(service, product_id)
+    ids = [purchase.id for purchase in service.get_purchase_history(product_id)]
+    return jsonify({'success': True, 'purchases': _order_lines_json(service, ids)})
+
+
+@bp.route('/api/products/<int:product_id>/purchases', methods=['POST'])
+@csrf.exempt
+def api_record_purchase(product_id: int):
+    """Record a purchase, as the product's Record a Purchase form does (072 US4).
+
+    Also takes ``order_line_number``, which that form does not show.
+    """
+    service = _get_catalog_service()
+    _product_or_404(service, product_id)
+    body = _json_body(_PURCHASE_CREATE_FIELDS)
+    body.setdefault('vendor', '')
+
+    purchase = service.record_purchase_with_pack(product_id, **body)
+
+    return jsonify({
+        'success': True, 'purchase': _order_lines_json(service, [purchase.id])[0],
+    }), 201
+
+
+@bp.route('/api/purchases/outstanding', methods=['GET'])
+def api_outstanding_purchases():
+    """Every outstanding purchase, in the Outstanding Products order (072 US4)."""
+    service = _get_catalog_service()
+    ids = [purchase.id for purchase in service.find_outstanding_purchases()]
+    return jsonify({'success': True, 'purchases': _order_lines_json(service, ids)})
+
+
+@bp.route('/api/purchases/receive', methods=['POST'])
+@csrf.exempt
+def api_receive_purchases():
+    """Receive purchases by id, from any orders, all or none (072 US2)."""
+    body = _json_body(frozenset({'received_date', 'lines'}))
+    result = _get_catalog_service().receive_purchase_lines(
+        body.get('lines'), received_date=body.get('received_date')
+    )
+    return jsonify({'success': True, **_receive_json(result)})
+
+
+@bp.route('/api/purchases/<int:purchase_id>', methods=['GET'])
+def api_get_purchase(purchase_id: int):
+    """One purchase as an order line (072 US4)."""
+    lines = _order_lines_json(_get_catalog_service(), [purchase_id])
+    if not lines:
+        raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
+    return jsonify({'success': True, 'purchase': lines[0]})
+
+
+@bp.route('/api/purchases/<int:purchase_id>', methods=['PATCH'])
+@csrf.exempt
+def api_update_purchase(purchase_id: int):
+    """Correct a purchase in place (072 US4).
+
+    An absent field is left alone; null or ``""`` clears it, as the MCP
+    ``edit_purchase`` tool does. ``update_purchase`` reads None as "leave it",
+    so a null is passed on as blank.
+    """
+    service = _get_catalog_service()
+    body = {
+        name: '' if value is None else value
+        for name, value in _json_body(_PURCHASE_PATCH_FIELDS).items()
+    }
+    if service.update_purchase(purchase_id, **body) is None:
+        raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
+    return jsonify({
+        'success': True, 'purchase': _order_lines_json(service, [purchase_id])[0],
+    })
+
+
+@bp.route('/api/purchases/<int:purchase_id>', methods=['DELETE'])
+@csrf.exempt
+def api_delete_purchase(purchase_id: int):
+    """Delete a purchase and its attachments (072 US4)."""
+    deletion = _get_catalog_service().delete_purchase(purchase_id)
+    if deletion is None:
+        raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
+    return jsonify({
+        'success': True,
+        'attachments_deleted': deletion.attachments_deleted,
+        'product_id': deletion.product_id,
+    })
+
+
+@bp.route('/api/tags/counts', methods=['GET'])
+def api_tag_counts():
+    """Every tag with how many products carry it (072 US6)."""
+    tags = _get_catalog_service().tag_list_with_counts()
+    return jsonify({
+        'success': True,
+        'tags': [{'name': tag['name'], 'count': tag['count']} for tag in tags],
+    })
+
+
+@bp.route('/api/tags/rename', methods=['POST'])
+@csrf.exempt
+def api_rename_tag():
+    """Rename a tag, merging into the target when it exists (072 US6)."""
+    body = _json_body(frozenset({'old_name', 'new_name'}))
+    report = _get_catalog_service().rename_tag(
+        body.get('old_name', ''), body.get('new_name', '')
+    )
+    return jsonify({'success': True, **json_ready(report)})
+
+
+@bp.route('/api/categories/rename', methods=['POST'])
+@csrf.exempt
+def api_rename_category():
+    """Rename a category with its sub-categories (072 US6)."""
+    body = _json_body(frozenset({'old_path', 'new_path'}))
+    report = _get_catalog_service().rename_category(
+        body.get('old_path', ''), body.get('new_path', '')
+    )
+    return jsonify({'success': True, **json_ready(report)})

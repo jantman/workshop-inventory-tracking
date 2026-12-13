@@ -364,7 +364,8 @@ def product_detail(product: Product, latest_purchase: Any = None) -> dict:
         'tags': [tag.name for tag in product.tags],
         'specifications': [{'name': s.name, 'value': s.value} for s in product.specifications],
         'identifiers': [
-            {'type': i.id_type, 'value': i.value, 'vendor': i.vendor or None}
+            {'identifier_id': i.id, 'type': i.id_type, 'value': i.value,
+             'vendor': i.vendor or None}
             for i in product.identifiers
         ],
         'latest_purchase': None if latest_purchase is None else {

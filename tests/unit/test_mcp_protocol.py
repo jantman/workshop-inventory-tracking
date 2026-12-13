@@ -18,12 +18,22 @@ CONTRACT_TOOLS = {
     'set_product_stock_flag', 'move_products', 'print_product_labels',
     'list_label_types', 'list_materials', 'list_item_types_and_shapes', 'list_locations',
     'list_product_categories',
+    # 072
+    'record_order', 'add_order_lines', 'list_orders', 'get_order', 'edit_order',
+    'receive_order', 'receive_purchases', 'list_outstanding_purchases', 'list_purchases',
+    'record_purchase', 'edit_purchase', 'delete_purchase',
+    'add_attachments', 'list_attachments', 'delete_attachment', 'reorder_attachments',
+    'add_item_photos', 'list_item_photos', 'delete_item_photo', 'copy_item_photos',
+    'add_product_identifier', 'remove_product_identifier', 'capture_listing',
+    'resolve_scan', 'list_tags', 'rename_tag', 'rename_category', 'set_item_active',
 }
 
 READ_ONLY_TOOLS = {
     'search_items', 'get_item', 'find_stock', 'search_products', 'get_product',
     'get_reorder_list', 'list_label_types', 'list_materials', 'list_item_types_and_shapes',
     'list_locations', 'list_product_categories',
+    'list_orders', 'get_order', 'list_outstanding_purchases', 'list_purchases',
+    'list_attachments', 'list_item_photos', 'resolve_scan', 'list_tags',
 }
 
 
@@ -113,11 +123,53 @@ class TestMessages:
 
 
 @pytest.mark.unit
+class TestCrossSiteRequestsRefused:
+    """With CSRF exempt, content type and Origin keep a web page from calling tools."""
+
+    BODY = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                       'params': {'name': 'list_tags', 'arguments': {}}})
+
+    @pytest.mark.parametrize('content_type', ['text/plain', 'application/x-www-form-urlencoded',
+                                              None])
+    def test_a_non_json_body_is_refused(self, client, content_type):
+        kwargs = {'content_type': content_type} if content_type else {}
+        response = client.post('/mcp', data=self.BODY, **kwargs)
+        assert response.status_code == 415
+        assert 'result' not in response.get_json()
+
+    def test_a_foreign_origin_is_refused(self, client):
+        response = client.post('/mcp', data=self.BODY, content_type='application/json',
+                               headers={'Origin': 'https://evil.example'})
+        assert response.status_code == 403
+        assert 'result' not in response.get_json()
+
+    def test_a_tool_call_from_a_foreign_origin_changes_nothing(self, client, test_storage):
+        from app.catalog_service import CatalogService
+        catalog = CatalogService(test_storage)
+        product = catalog.create_product(description='Widget')
+        purchase = catalog.record_purchase(product.id, 'Store', quantity=1)
+        body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                           'params': {'name': 'delete_purchase',
+                                      'arguments': {'purchase_id': purchase.id}}})
+        for headers, content_type in (({'Origin': 'http://evil.example'}, 'application/json'),
+                                      ({}, 'text/plain')):
+            client.post('/mcp', data=body, content_type=content_type, headers=headers)
+        assert catalog.get_purchase(purchase.id) is not None
+
+    def test_its_own_origin_is_allowed(self, client):
+        response = rpc(client, 'ping', headers={'Origin': 'http://localhost'})
+        assert response.status_code == 200
+
+    def test_no_origin_is_allowed(self, client):
+        assert rpc(client, 'ping').status_code == 200
+
+
+@pytest.mark.unit
 class TestToolsList:
     def test_lists_every_contract_tool(self, client):
         tools = rpc(client, 'tools/list').get_json()['result']['tools']
         names = [t['name'] for t in tools]
-        assert len(names) == 24
+        assert len(names) == 52
         assert set(names) == CONTRACT_TOOLS
 
     def test_each_tool_is_described(self, client):
@@ -194,3 +246,18 @@ class TestToolsCall:
         result = call(client, 'list_label_types')
         assert result['isError'] is True
         assert 'database on fire' in result['structuredContent']['error']
+
+
+@pytest.mark.unit
+def test_072_markers(client):
+    tools = {t['name']: t['annotations'] for t in rpc(client, 'tools/list').get_json()['result']['tools']}
+    for name in ('delete_purchase', 'delete_attachment', 'delete_item_photo',
+                 'remove_product_identifier'):
+        assert tools[name]['destructiveHint'] is True, name
+    for name in ('edit_order', 'edit_purchase', 'reorder_attachments', 'rename_tag',
+                 'rename_category', 'set_item_active'):
+        assert tools[name]['idempotentHint'] is True, name
+        assert tools[name]['destructiveHint'] is False, name
+    for name in ('record_order', 'receive_order', 'add_attachments', 'capture_listing'):
+        assert tools[name]['destructiveHint'] is False, name
+        assert 'idempotentHint' not in tools[name], name

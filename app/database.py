@@ -894,7 +894,7 @@ class Product(Base):
         back_populates='product',
         cascade='all, delete-orphan',
         passive_deletes=True,
-        order_by='ProductAttachment.display_order',
+        order_by='[ProductAttachment.display_order, ProductAttachment.id]',
     )
     # Operator-authored named values, in the order they were entered. This was a
     # Text column until feature 005; the name is unchanged because there is one
@@ -1144,6 +1144,13 @@ class Purchase(Base):
     # d0817b3ea45c.
     vendor_order_id = Column(String(64), nullable=True)
     notes = Column(Text, nullable=True)
+    # The bundle (kit) of this purchase's order that this line was bought in
+    # (072 D2): names an order_bundles.label of the order_details row for this
+    # purchase's vendor + supplier_order_reference. A label rather than a
+    # foreign key because the order itself is derived -- there is no order
+    # row to point at when the order has no details. The service checks the
+    # label on every write that sets it. Must match migration b1a0c0d10012.
+    bundle_label = Column(String(100), nullable=True)
 
     date_added = Column(DateTime, nullable=False, default=utc_now)
     last_modified = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
@@ -1154,7 +1161,7 @@ class Purchase(Base):
         back_populates='purchase',
         cascade='all, delete-orphan',
         passive_deletes=True,
-        order_by='ProductAttachment.display_order',
+        order_by='[ProductAttachment.display_order, ProductAttachment.id]',
     )
 
     __table_args__ = (
@@ -1188,14 +1195,101 @@ class Purchase(Base):
             # str() rather than float() -- a price must not round-trip through
             # binary floating point.
             'unit_price': str(self.unit_price) if self.unit_price is not None else None,
+            'pack_size': self.pack_size,
+            'pack_price': str(self.pack_price) if self.pack_price is not None else None,
             'order_reference': self.order_reference,
             'supplier_order_reference': self.supplier_order_reference,
             'order_line_number': self.order_line_number,
             'vendor_order_id': self.vendor_order_id,
+            'bundle_label': self.bundle_label,
             'notes': self.notes,
             'date_added': self.date_added.isoformat() if self.date_added else None,
             'last_modified': self.last_modified.isoformat() if self.last_modified else None,
         }
+
+
+class OrderDetails(Base):
+    """
+    Order-level facts for one order (072 D1): total, shipping, tax, fees, notes.
+
+    An order is still derived -- the purchases sharing ``vendor`` and
+    ``supplier_order_reference`` -- and this row is optional: an order without
+    one reads exactly as before. It exists only while the order has lines;
+    the service renames it with the order and deletes it in the same session
+    as the order's last purchase is deleted or moved away.
+
+    Must match migration b1a0c0d10012 exactly: the unit suite builds its
+    schema with create_all and never runs Alembic.
+    """
+    __tablename__ = 'order_details'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    vendor = Column(String(200), nullable=False)
+    # The purchases' supplier_order_reference.
+    order_number = Column(String(200), nullable=False)
+
+    # Decimal, never float (Constitution III). As stated on the invoice; not
+    # reconciled against the lines.
+    total = Column(Numeric(10, 2), nullable=True)
+    shipping = Column(Numeric(10, 2), nullable=True)
+    tax = Column(Numeric(10, 2), nullable=True)
+    fees = Column(Numeric(10, 2), nullable=True)
+    notes = Column(Text, nullable=True)
+
+    date_added = Column(DateTime, nullable=False, default=utc_now)
+    last_modified = Column(DateTime, nullable=False, default=utc_now, onupdate=utc_now)
+
+    # Not passive_deletes: the ORM deletes the bundles itself, so the row's
+    # removal does not depend on the database enforcing ON DELETE CASCADE
+    # (the unit suite's SQLite does not). A handful of rows per order.
+    bundles = relationship(
+        'OrderBundle',
+        back_populates='order_details',
+        cascade='all, delete-orphan',
+        order_by='OrderBundle.id',
+    )
+
+    __table_args__ = (
+        UniqueConstraint('vendor', 'order_number', name='uq_order_details_vendor_number'),
+        CheckConstraint('total IS NULL OR total >= 0', name='ck_order_details_total_non_negative'),
+        CheckConstraint('shipping IS NULL OR shipping >= 0', name='ck_order_details_shipping_non_negative'),
+        CheckConstraint('tax IS NULL OR tax >= 0', name='ck_order_details_tax_non_negative'),
+        CheckConstraint('fees IS NULL OR fees >= 0', name='ck_order_details_fees_non_negative'),
+    )
+
+    def __repr__(self):
+        return f"<OrderDetails(id={self.id}, vendor='{self.vendor}', order_number='{self.order_number}')>"
+
+
+class OrderBundle(Base):
+    """
+    A named group of an order's lines bought for one price -- a kit (072 D2).
+
+    Lines join a bundle through ``Purchase.bundle_label``. The price is the
+    whole bundle's as invoiced; the lines may carry their own unit prices too
+    and nothing reconciles them.
+    """
+    __tablename__ = 'order_bundles'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    order_details_id = Column(
+        Integer,
+        ForeignKey('order_details.id', ondelete='CASCADE'),
+        nullable=False,
+        index=True
+    )
+    label = Column(String(100), nullable=False)
+    price = Column(Numeric(10, 2), nullable=True)
+
+    order_details = relationship('OrderDetails', back_populates='bundles')
+
+    __table_args__ = (
+        UniqueConstraint('order_details_id', 'label', name='uq_order_bundles_label'),
+        CheckConstraint('price IS NULL OR price >= 0', name='ck_order_bundles_price_non_negative'),
+    )
+
+    def __repr__(self):
+        return f"<OrderBundle(id={self.id}, label='{self.label}')>"
 
 
 class ProductIdentifier(Base):

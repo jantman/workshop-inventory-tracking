@@ -6,6 +6,10 @@ load_dotenv(os.path.join(basedir, '.env'))
 
 class Config:
     SECRET_KEY = os.environ.get('SECRET_KEY') or 'dev-secret-key-change-in-production'
+
+    # CSRF tokens last as long as the browser session rather than an hour, so a
+    # page left open (the handheld's photo page, say) can still submit.
+    WTF_CSRF_TIME_LIMIT = None
     
     # Database connection string for SQLAlchemy - use directly from .env file
     SQLALCHEMY_DATABASE_URI = os.environ.get('SQLALCHEMY_DATABASE_URI')

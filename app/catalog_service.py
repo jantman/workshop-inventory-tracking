@@ -24,6 +24,8 @@ from sqlalchemy.orm import selectinload, sessionmaker
 
 from .database import (
     ItemPhotoAssociation,
+    OrderBundle,
+    OrderDetails,
     Photo,
     Product,
     ProductAttachment,
@@ -75,11 +77,17 @@ from .utils import internal_id as internal_id_utils
 from .utils import catalog_taxonomy
 from .utils.batch_move import destination
 from .utils.clock import local_now, utc_now
+from .utils.numbers import whole_number
 from .utils.scan_router import classify
 from .utils.sql import escape_like as _escape_like
 from config import Config
 
 logger = logging.getLogger(__name__)
+
+# update_order's "leave this field as it is" (072). None already means "clear
+# it", which is what the web order edit form sends for a blank field; a JSON or
+# MCP edit that does not mention the date or reference must not touch them.
+KEEP = object()
 
 MAX_DESCRIPTION_LENGTH = 255
 MAX_CATEGORY_PATH_LENGTH = 512
@@ -122,6 +130,30 @@ MCMASTER_VENDOR = 'McMaster-Carr'
 # from a product page have to land under the same vendor or the order screen
 # cannot find them.
 AMAZON_VENDOR = 'Amazon'
+
+# What an order line, the order-level details and a receipt line may carry
+# (072). The JSON API and MCP pass caller dictionaries straight through, so a
+# misspelt key is refused by name rather than silently ignored.
+ORDER_LINE_FIELDS = frozenset({
+    'product', 'new_product', 'quantity', 'unit_price', 'packs', 'pack_size',
+    'pack_price', 'line_number', 'bundle_label', 'vendor_item_id',
+    'listing_title', 'listing_url', 'notes',
+})
+# The keyword arguments create_product takes: what an order line's inline
+# ``new_product`` may carry (072 FR-011).
+PRODUCT_FIELDS = frozenset({
+    'description', 'manufacturer', 'manufacturer_part_number',
+    'specifications', 'category_path', 'location', 'sub_location',
+    'quantity', 'reorder_threshold', 'notes', 'identifiers', 'tags',
+})
+ORDER_DETAIL_FIELDS = frozenset({'total', 'shipping', 'tax', 'fees', 'notes', 'bundles'})
+ORDER_DETAIL_MONEY_FIELDS = ('total', 'shipping', 'tax', 'fees')
+ORDER_BUNDLE_FIELDS = frozenset({'label', 'price'})
+RECEIVE_LINE_FIELDS = frozenset({
+    'purchase_id', 'quantity', 'count', 'location', 'sub_location', 'notes',
+})
+# The width of order_bundles.label and purchases.bundle_label.
+MAX_BUNDLE_LABEL_LENGTH = 100
 
 # How far apart two order dates may be before they cannot describe the same
 # physical purchase (033 FR-003).
@@ -223,71 +255,144 @@ class CatalogService:
         Raises:
             ValidationError: If any field or identifier fails validation.
         """
+        # Validated before the session opens, so a refused specification means no
+        # product is created at all.
+        validated = self._validated_product(
+            description=description,
+            manufacturer=manufacturer,
+            manufacturer_part_number=manufacturer_part_number,
+            specifications=specifications,
+            category_path=category_path,
+            location=location,
+            sub_location=sub_location,
+            quantity=quantity,
+            reorder_threshold=reorder_threshold,
+            notes=notes,
+            identifiers=identifiers,
+            tags=tags,
+        )
+
+        with self._session() as session:
+            product_id = self._insert_product(session, validated).id
+
+        logger.info(f"Created product {product_id}: {validated['description']}")
+        return self.get_product(product_id)
+
+    def _validated_product(
+        self,
+        description: Any,
+        manufacturer: Optional[str] = None,
+        manufacturer_part_number: Optional[str] = None,
+        specifications: Optional[List[Dict[str, str]]] = None,
+        category_path: Optional[str] = None,
+        location: Optional[str] = None,
+        sub_location: Optional[str] = None,
+        quantity: Optional[int] = None,
+        reorder_threshold: Optional[int] = None,
+        notes: Optional[str] = None,
+        identifiers: Optional[List[Dict[str, Any]]] = None,
+        tags: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        """The validation half of :meth:`create_product`, touching no session.
+
+        Split out (072 R4) so an order can validate every inline product before
+        opening the one session that writes them with its purchases.
+        Identifiers and tags are checked as they are inserted, which is inside
+        that session, so a refusal there still rolls everything back.
+
+        Returns:
+            The values :meth:`_insert_product` takes.
+
+        Raises:
+            ValidationError: If a field fails validation.
+        """
         description = self._validate_description(description)
         category_path = self._validate_category_path(category_path)
         quantity = self._validate_quantity(quantity)
         reorder_threshold = self._validate_reorder_threshold(reorder_threshold, quantity)
-        # Validated before the session opens, so a refused specification means no
-        # product is created at all.
         entries = self._validate_specifications(specifications)
+        return {
+            'description': description,
+            'manufacturer': _clean(manufacturer),
+            'manufacturer_part_number': _clean(manufacturer_part_number),
+            'category_path': category_path,
+            'location': _clean(location),
+            'sub_location': _clean(sub_location),
+            'quantity': quantity,
+            'reorder_threshold': reorder_threshold,
+            'notes': _clean(notes),
+            'specifications': entries,
+            'identifiers': list(identifiers or []),
+            'tags': list(tags or []),
+        }
 
-        with self._session() as session:
-            product = Product(
-                description=description,
-                manufacturer=_clean(manufacturer),
-                manufacturer_part_number=_clean(manufacturer_part_number),
-                category_path=category_path,
-                location=_clean(location),
-                sub_location=_clean(sub_location),
-                quantity=quantity,
-                quantity_updated_at=utc_now() if quantity is not None else None,
-                reorder_threshold=reorder_threshold,
-                notes=_clean(notes),
-            )
-            session.add(product)
-            session.flush()  # assign product.id
+    def _insert_product(self, session, validated: Dict[str, Any]) -> Product:
+        """The write half of :meth:`create_product`, inside the caller's session.
 
-            # display_order is the surviving list index, so dropping a blank row
-            # leaves no gap.
-            for order, entry in enumerate(entries):
-                session.add(ProductSpecification(
-                    product_id=product.id,
-                    name=entry['name'],
-                    value=entry['value'],
-                    display_order=order,
-                ))
+        Args:
+            session: The open session to write in.
+            validated: What :meth:`_validated_product` returned.
 
-            # Every product carries its own code from the start.
-            session.add(ProductIdentifier(
+        Returns:
+            The new Product, flushed so it has an id.
+
+        Raises:
+            ValidationError: An identifier or tag failed validation.
+        """
+        quantity = validated['quantity']
+        product = Product(
+            description=validated['description'],
+            manufacturer=validated['manufacturer'],
+            manufacturer_part_number=validated['manufacturer_part_number'],
+            category_path=validated['category_path'],
+            location=validated['location'],
+            sub_location=validated['sub_location'],
+            quantity=quantity,
+            quantity_updated_at=utc_now() if quantity is not None else None,
+            reorder_threshold=validated['reorder_threshold'],
+            notes=validated['notes'],
+        )
+        session.add(product)
+        session.flush()  # assign product.id
+
+        # display_order is the surviving list index, so dropping a blank row
+        # leaves no gap.
+        for order, entry in enumerate(validated['specifications']):
+            session.add(ProductSpecification(
                 product_id=product.id,
-                id_type=IdentifierType.INTERNAL.value,
-                value=self._unique_internal_code(session),
-                vendor='',
-                validation_overridden=False,
+                name=entry['name'],
+                value=entry['value'],
+                display_order=order,
             ))
 
-            for spec in (identifiers or []):
-                try:
-                    self._add_identifier(session, product.id, **spec)
-                except DuplicateItemError as clash:
-                    # FR-008: identity is this product's own row. A vendor that
-                    # reuses an item identifier for a different product must not
-                    # merge the two or mutate the first, so the new product is
-                    # created and the colliding identifier is simply left off for
-                    # the operator to resolve.
-                    logger.warning(
-                        f"Identifier {spec.get('value')!r} already belongs to product "
-                        f"{clash.item_id}; created product {product.id} without it"
-                    )
+        # Every product carries its own code from the start.
+        session.add(ProductIdentifier(
+            product_id=product.id,
+            id_type=IdentifierType.INTERNAL.value,
+            value=self._unique_internal_code(session),
+            vendor='',
+            validation_overridden=False,
+        ))
 
-            for name in (tags or []):
-                self._attach_tag(session, product, name)
+        for spec in validated['identifiers']:
+            try:
+                self._add_identifier(session, product.id, **spec)
+            except DuplicateItemError as clash:
+                # FR-008: identity is this product's own row. A vendor that
+                # reuses an item identifier for a different product must not
+                # merge the two or mutate the first, so the new product is
+                # created and the colliding identifier is simply left off for
+                # the operator to resolve.
+                logger.warning(
+                    f"Identifier {spec.get('value')!r} already belongs to product "
+                    f"{clash.item_id}; created product {product.id} without it"
+                )
 
-            session.flush()
-            product_id = product.id
+        for name in validated['tags']:
+            self._attach_tag(session, product, name)
 
-        logger.info(f"Created product {product_id}: {description}")
-        return self.get_product(product_id)
+        session.flush()
+        return product
 
     def get_product(self, product_id: int) -> Optional[Product]:
         """Load one product with its identifiers, purchases and tags.
@@ -687,10 +792,11 @@ class CatalogService:
             ValidationError: If a supplied field fails validation.
         """
         # Deliberately excludes quantity, stock_status and both of their dates.
-        # Those are written by set_quantity, set_stock_status, create_product and
-        # receive_purchase, and by nothing else -- which is the whole of why
-        # "what can reset an age" (008 SC-003) is answerable by reading four
-        # functions rather than auditing the codebase. Do not add them here.
+        # Those are written by set_quantity, set_stock_status, create_product,
+        # receive_purchase and the receipt lines' ``count`` (_receive_lines,
+        # 072), and by nothing else -- which is the whole of why "what can
+        # reset an age" (008 SC-003) is answerable by reading five functions
+        # rather than auditing the codebase. Do not add them here.
         editable = {
             'description', 'manufacturer', 'manufacturer_part_number',
             'specifications', 'category_path', 'location', 'sub_location',
@@ -828,6 +934,29 @@ class CatalogService:
         if product is None:
             raise ItemNotFoundError(f"No product carries the code {code}", item_id=str(code))
 
+        new_location, new_sub_location = self._validated_destination(location, sub_location)
+        moved = self.update_product(
+            product.id, location=new_location, sub_location=new_sub_location
+        )
+        logger.info(
+            f'Moved product {normalized} from "{product.location}" / "{product.sub_location}" '
+            f'to "{new_location}" / "{new_sub_location}"'
+        )
+        return moved
+
+    def _validated_destination(
+        self, location: Any, sub_location: Any
+    ) -> Tuple[str, Optional[str]]:
+        """Where moving a product puts it: ``(location, sub_location)``.
+
+        The checks :meth:`move_product` makes, shared with receiving (072 R6)
+        so a location given on a receipt is held to exactly the same rules.
+        Moving always replaces the sub-location: one not given is cleared.
+
+        Raises:
+            ValidationError: ``location`` blank, either value not text, or
+                either longer than its column.
+        """
         if not isinstance(location, str) or not location.strip():
             raise ValidationError("A location is required to move a product", field='location')
         if sub_location is not None and not isinstance(sub_location, str):
@@ -839,14 +968,7 @@ class CatalogService:
         self._validate_detail_value('location', new_location)
         if new_sub_location is not None:
             self._validate_detail_value('sub_location', new_sub_location)
-        moved = self.update_product(
-            product.id, location=new_location, sub_location=new_sub_location
-        )
-        logger.info(
-            f'Moved product {normalized} from "{product.location}" / "{product.sub_location}" '
-            f'to "{new_location}" / "{new_sub_location}"'
-        )
-        return moved
+        return new_location, new_sub_location
 
     def merge_specifications(
         self, product_id: int, entries: List[Dict[str, str]]
@@ -1268,6 +1390,13 @@ class CatalogService:
             ).first()
             if identifier is None:
                 return False
+            if identifier.id_type == IdentifierType.INTERNAL.value:
+                # The label code is printed on the product's label; nothing can
+                # add it back, and without it the label scans as "create".
+                raise ValidationError(
+                    "A product's internal code cannot be removed",
+                    field='identifier_id', value=str(identifier_id)
+                )
 
             session.delete(identifier)
             return True
@@ -1328,6 +1457,7 @@ class CatalogService:
         notes: Optional[str] = None,
         pack_size: Optional[int] = None,
         pack_price: Optional[Decimal] = None,
+        order_line_number: Optional[Any] = None,
     ) -> Purchase:
         """Record one acquisition of a product (FR-004, FR-005).
 
@@ -1348,12 +1478,80 @@ class CatalogService:
                 ``1K``, which for DigiKey is the sales order number. A different
                 number from the one above; both are printed on the same label.
             notes: Free text.
+            order_line_number: Which line of the supplier order this is (072).
+                Refused when another purchase already holds that line.
 
         Returns:
             The created Purchase.
 
         Raises:
             ItemNotFoundError: If the product does not exist.
+            ValidationError: If a field fails validation.
+        """
+        line_number = self._validate_order_line_number(order_line_number)
+        _refuse_slash_in_order_number(_clean(supplier_order_reference), 'supplier_order_reference')
+        columns = self._purchase_columns(
+            vendor=vendor,
+            vendor_item_id=vendor_item_id,
+            listing_title=listing_title,
+            listing_url=listing_url,
+            order_date=order_date,
+            received_date=received_date,
+            quantity=quantity,
+            unit_price=unit_price,
+            order_reference=order_reference,
+            supplier_order_reference=supplier_order_reference,
+            notes=notes,
+            pack_size=pack_size,
+            pack_price=pack_price,
+        )
+
+        with self._session() as session:
+            if session.query(Product).filter(Product.id == product_id).first() is None:
+                raise ItemNotFoundError(f"Product {product_id} not found", item_id=str(product_id))
+
+            purchase = Purchase(
+                product_id=product_id, order_line_number=line_number, **columns
+            )
+            self._refuse_taken_line(session, purchase)
+            session.add(purchase)
+            session.flush()
+            purchase_id = purchase.id
+
+        logger.info(
+            f"Recorded purchase {purchase_id} of product {product_id} from {columns['vendor']}"
+        )
+        return self.get_purchase(purchase_id)
+
+    def _purchase_columns(
+        self,
+        vendor: Any,
+        vendor_item_id: Optional[str] = None,
+        listing_title: Optional[str] = None,
+        listing_url: Optional[str] = None,
+        order_date: Optional[Any] = None,
+        received_date: Optional[Any] = None,
+        quantity: Optional[Any] = None,
+        unit_price: Optional[Any] = None,
+        order_reference: Optional[str] = None,
+        supplier_order_reference: Optional[str] = None,
+        notes: Optional[str] = None,
+        pack_size: Optional[int] = None,
+        pack_price: Optional[Decimal] = None,
+    ) -> Dict[str, Any]:
+        """A purchase's column values from typed fields, validated (072 R3).
+
+        The one implementation of "a purchase from typed fields": both
+        :meth:`record_purchase` and an order's lines go through it, so neither
+        can accept what the other refuses. Pure -- no session, nothing written.
+
+        ``pack_size`` and ``pack_price`` are stored as given: they arrive
+        already settled, by :meth:`_pack_columns` or a capture path.
+
+        Returns:
+            Keyword arguments for ``Purchase(...)``, less ``product_id``.
+
+        Raises:
             ValidationError: If a field fails validation.
         """
         vendor_name = _clean(vendor)
@@ -1366,35 +1564,79 @@ class CatalogService:
         price = self._validate_price(unit_price)
         self._validate_receipt_order(order_date, received_date)
 
-        with self._session() as session:
-            if session.query(Product).filter(Product.id == product_id).first() is None:
-                raise ItemNotFoundError(f"Product {product_id} not found", item_id=str(product_id))
+        return {
+            'vendor': vendor_name,
+            'vendor_item_id': _clean(vendor_item_id),
+            'listing_title': _clean(listing_title),
+            'listing_url': _clean(listing_url),
+            'order_date': order_date,
+            'received_date': received_date,
+            'quantity': quantity,
+            'unit_price': price,
+            'order_reference': _clean(order_reference),
+            'supplier_order_reference': _clean(supplier_order_reference),
+            'notes': _clean(notes),
+            # What the vendor charged, where it sold a pack (046). Both
+            # NULL for a purchase recorded by hand, which is the default
+            # and must stay so: nothing about a pack may be inferred.
+            'pack_size': pack_size,
+            'pack_price': pack_price,
+        }
 
-            purchase = Purchase(
-                product_id=product_id,
-                vendor=vendor_name,
-                vendor_item_id=_clean(vendor_item_id),
-                listing_title=_clean(listing_title),
-                listing_url=_clean(listing_url),
-                order_date=order_date,
-                received_date=received_date,
-                quantity=quantity,
-                unit_price=price,
-                order_reference=_clean(order_reference),
-                supplier_order_reference=_clean(supplier_order_reference),
-                notes=_clean(notes),
-                # What the vendor charged, where it sold a pack (046). Both
-                # NULL for a purchase recorded by hand, which is the default
-                # and must stay so: nothing about a pack may be inferred.
-                pack_size=pack_size,
-                pack_price=pack_price,
-            )
-            session.add(purchase)
-            session.flush()
-            purchase_id = purchase.id
+    def _pack_columns(
+        self,
+        packs: Optional[Any] = None,
+        pack_size: Optional[Any] = None,
+        pack_price: Optional[Any] = None,
+        quantity: Optional[Any] = None,
+        unit_price: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Quantity, unit price and the stored pack from the typed pack fields.
 
-        logger.info(f"Recorded purchase {purchase_id} of product {product_id} from {vendor_name}")
-        return self.get_purchase(purchase_id)
+        The arithmetic of :meth:`record_purchase_with_pack`, shared with an
+        order's lines (072 FR-011): an empty quantity or unit price is worked
+        out from the pack, a typed one is the operator's.
+
+        Returns:
+            ``quantity``, ``unit_price``, ``pack_size`` and ``pack_price``, for
+            :meth:`_purchase_columns`.
+
+        Raises:
+            ValidationError: If a field fails validation, or the quantity or
+                unit price is left to the pack fields without a pack size of 2
+                or more -- which would otherwise record neither, in silence.
+        """
+        pack_count = self._validate_pack_size(pack_size)
+        paid_per_pack = self._validate_price(pack_price, field='pack_price')
+        count = self._validate_purchase_quantity(quantity)
+        price = self._validate_price(unit_price)
+        if pack_count < 2:
+            # A pack of one is no pack (046 FR-031): beside a typed quantity
+            # and price the pack fields change nothing, and one pack is the
+            # Record a Purchase form's default. Only a value the pack would
+            # have had to supply is a question.
+            if count is None:
+                try:
+                    bought = self._validate_purchase_quantity(packs)
+                except ValidationError as exc:
+                    raise ValidationError(str(exc), field='packs') from exc
+                if bought is not None and bought != 1:
+                    raise ValidationError(
+                        "Packs bought needs a pack size of 2 or more",
+                        field='packs',
+                    )
+            if price is None and paid_per_pack is not None:
+                raise ValidationError(
+                    "A pack price needs a pack size of 2 or more", field='pack_price'
+                )
+        count, price = self._apply_pack(
+            count, price, packs, pack_count, paid_per_pack,
+        )
+        return {
+            'quantity': count,
+            'unit_price': price,
+            **_pack_fields(self, pack_count, paid_per_pack),
+        }
 
     def record_purchase_with_pack(
         self,
@@ -1434,18 +1676,9 @@ class CatalogService:
         Raises:
             ValidationError: If a field fails validation. Nothing is written.
         """
-        pack_count = self._validate_pack_size(pack_size)
-        paid_per_pack = self._validate_price(pack_price)
-        count, price = self._apply_pack(
-            self._validate_purchase_quantity(quantity),
-            self._validate_price(unit_price),
-            packs, pack_count, paid_per_pack,
-        )
         return self.record_purchase(
             product_id,
-            quantity=count,
-            unit_price=price,
-            **_pack_fields(self, pack_count, paid_per_pack),
+            **self._pack_columns(packs, pack_size, pack_price, quantity, unit_price),
             **fields,
         )
 
@@ -2305,9 +2538,10 @@ class CatalogService:
             ValidationError: Nothing ticked, a line not on this order, an
                 unreadable date, or a date before a line's order date.
         """
-        return self._receive_lines(
-            purchase_ids, received_date, order=(vendor_name, order_number)
+        result = self._receive_lines(
+            _receipt_lines(purchase_ids), received_date, order=(vendor_name, order_number)
         )
+        return result['received'], result['skipped']
 
     def receive_purchases(
         self,
@@ -2331,31 +2565,83 @@ class CatalogService:
             ValidationError: Nothing ticked, a purchase that no longer exists,
                 an unreadable date, or a date before a line's order date.
         """
-        return self._receive_lines(purchase_ids, received_date)
+        result = self._receive_lines(_receipt_lines(purchase_ids), received_date)
+        return result['received'], result['skipped']
 
     def _receive_lines(
         self,
-        purchase_ids: Iterable[Any],
+        lines: Any,
         received_date: Optional[Any],
         order: Optional[Tuple[str, str]] = None,
-    ) -> Tuple[int, int]:
-        """The bulk receipt behind both the order page and Outstanding Products.
+        addressed: bool = False,
+    ) -> Dict[str, Any]:
+        """The bulk receipt behind the order page, Outstanding Products and the API.
 
         Every line is checked before any is changed, in one session, so a
-        refusal leaves every ticked line as it was. ``order``, a ``(vendor,
-        order_number)`` pair, additionally requires every id to be on that order.
+        refusal leaves every line -- its receipt, any count and any location --
+        as it was (072 FR-026). ``order``, a ``(vendor, order_number)`` pair,
+        additionally requires every purchase to be on that order.
+
+        Each line is a dict with ``purchase_id`` and, optionally (072 R6):
+
+        * ``quantity`` -- what actually arrived; amends the purchase.
+        * ``notes`` -- replaces the purchase's notes.
+        * ``count`` -- the shelf count after the receipt. Sets the product's
+          quantity absolutely, starting tracking if it was untracked, and dates
+          the count now. Applied **after every receipt in the call**, so the
+          receipt's increment does not stack on it and it wins over another
+          line of the same product. Two counts for one product are refused.
+        * ``location`` / ``sub_location`` -- moves the product, as
+          :meth:`move_product` does.
+
+        In order: amend quantity and notes; :meth:`_apply_receipt` (unchanged:
+        an already-received line is a no-op and is not counted twice); then
+        counts; then moves. Counts and moves apply to an already-received line
+        too -- the operator is stating what is on the shelf now. Quantity and
+        notes on an already-received line are refused: they belong to the
+        receipt, which has already happened.
+
+        Args:
+            lines: The receipt lines.
+            received_date: When they arrived. Blank means now.
+            order: Restrict to one order.
+            addressed: Refusals name the line (``"Line N: ..."``, field
+                ``lines[i].<field>``) -- the API's form. False keeps the web
+                pages' messages, which have no line to name.
+
+        Returns:
+            A ReceiveResult dict: ``received`` (lines newly received),
+            ``skipped`` (already received), ``lines`` (per line, in order:
+            ``{purchase_id, received: bool, count_set: int|None, moved_to:
+            {location, sub_location}|None}``) and ``product_ids`` (the products
+            touched, in first-seen order).
         """
-        try:
-            ids = {int(pid) for pid in purchase_ids}
-        except (TypeError, ValueError):
-            raise ValidationError("Not a purchase id", field='purchase_id')
-        if not ids:
+        def refuse(index: int, refusal: ValidationError, field: Optional[str] = None):
+            return _line_refusal(index, refusal, field) if addressed else refusal
+
+        if not isinstance(lines, list) or not lines:
             raise ValidationError("Tick at least one line to receive", field='purchase_id')
 
         received = _parse_datetime(received_date, 'received_date') or local_now()
 
+        options = []
+        first_line: Dict[int, int] = {}
+        for index, line in enumerate(lines):
+            try:
+                option = self._receipt_line_options(line)
+            except ValidationError as refusal:
+                raise refuse(index, refusal)
+            if option['purchase_id'] in first_line:
+                raise refuse(index, ValidationError(
+                    f"Purchase {option['purchase_id']} is already line "
+                    f"{first_line[option['purchase_id']] + 1} of this receipt",
+                    field='purchase_id'
+                ))
+            first_line[option['purchase_id']] = index
+            options.append(option)
+
         with self._session() as session:
-            query = session.query(Purchase).filter(Purchase.id.in_(ids))
+            query = session.query(Purchase).filter(Purchase.id.in_(list(first_line)))
             if order is not None:
                 vendor_name, order_number = order
                 cleaned = (order_number or '').strip()
@@ -2363,8 +2649,16 @@ class CatalogService:
                     Purchase.vendor == vendor_name,
                     Purchase.supplier_order_reference == cleaned,
                 )
-            purchases = query.order_by(Purchase.id).all()
-            if len(purchases) != len(ids):
+            found = {purchase.id: purchase for purchase in query}
+            if len(found) != len(first_line):
+                if addressed:
+                    index = next(i for i, o in enumerate(options) if o['purchase_id'] not in found)
+                    missing = options[index]['purchase_id']
+                    raise refuse(index, ValidationError(
+                        f"Purchase {missing} is not on {vendor_name} order {cleaned}"
+                        if order is not None else f"Purchase {missing} not found",
+                        field='purchase_id'
+                    ))
                 if order is not None:
                     # A stale page or a mistyped address must not receive a
                     # line of some other order.
@@ -2378,17 +2672,147 @@ class CatalogService:
                     field='purchase_id'
                 )
 
-            outstanding = [p for p in purchases if p.received_date is None]
-            for purchase in outstanding:
-                self._validate_receipt_order(purchase.order_date, received)
+            counted: Dict[int, int] = {}
+            moved: Dict[int, Tuple[int, Tuple[str, Optional[str]]]] = {}
+            for index, option in enumerate(options):
+                purchase = found[option['purchase_id']]
+                if purchase.received_date is None:
+                    try:
+                        self._validate_receipt_order(purchase.order_date, received)
+                    except ValidationError as refusal:
+                        raise refuse(index, refusal)
+                else:
+                    # Amendments belong to the receipt; an already-received
+                    # line's quantity must keep matching what it added to the
+                    # count. Refused rather than dropped, so the caller knows.
+                    for field, given in (
+                        ('quantity', option['quantity'] is not None),
+                        ('notes', option['notes'] is not _ABSENT),
+                    ):
+                        if given:
+                            raise refuse(index, ValidationError(
+                                f"Purchase {purchase.id} is already received; its "
+                                f"{field} cannot be amended by receiving it -- edit "
+                                f"the purchase instead",
+                                field=field
+                            ))
+                if option['count'] is not None:
+                    if purchase.product_id in counted:
+                        raise refuse(index, ValidationError(
+                            f"Line {counted[purchase.product_id] + 1} already counts this "
+                            f"product -- a shelf has one count",
+                            field='count'
+                        ))
+                    counted[purchase.product_id] = index
+                if option['destination'] is not None:
+                    earlier = moved.get(purchase.product_id)
+                    if earlier is not None and earlier[1] != option['destination']:
+                        raise refuse(index, ValidationError(
+                            f"Line {earlier[0] + 1} already moves this product somewhere else",
+                            field='location'
+                        ))
+                    moved[purchase.product_id] = (index, option['destination'])
 
-            for purchase in outstanding:
+            results = []
+            products: Dict[int, Product] = {}
+            newly_received = 0
+            # Receipts in purchase-id order, as the web pages always did.
+            for index in sorted(range(len(options)), key=lambda i: options[i]['purchase_id']):
+                option = options[index]
+                purchase = found[option['purchase_id']]
+                # Amendments belong to the receipt (an already-received line
+                # carrying one was refused above).
+                if purchase.received_date is None:
+                    if option['quantity'] is not None:
+                        purchase.quantity = option['quantity']
+                    if option['notes'] is not _ABSENT:
+                        purchase.notes = option['notes']
                 product = session.query(Product).filter(
                     Product.id == purchase.product_id
                 ).first()
-                self._apply_receipt(purchase, product, received)
+                if product is not None:
+                    products.setdefault(product.id, product)
+                if self._apply_receipt(purchase, product, received):
+                    newly_received += 1
+                    results.append((index, True))
+                else:
+                    results.append((index, False))
+            results.sort()
 
-        return len(outstanding), len(purchases) - len(outstanding)
+            line_results = [
+                {
+                    'purchase_id': options[index]['purchase_id'],
+                    'received': was_received,
+                    'count_set': None,
+                    'moved_to': None,
+                }
+                for index, was_received in results
+            ]
+
+            # After every receipt, so an increment cannot stack on a count
+            # (072 R6). `utc_now()` for the age, as `counted` uses: an age is a
+            # recorded instant, not the backdatable received date.
+            for product_id, index in counted.items():
+                product = products.get(product_id)
+                if product is None:
+                    continue
+                product.quantity = options[index]['count']
+                product.quantity_updated_at = utc_now()
+                line_results[index]['count_set'] = options[index]['count']
+
+            for product_id, (index, (location, sub_location)) in moved.items():
+                product = products.get(product_id)
+                if product is None:
+                    continue
+                product.location = location
+                product.sub_location = sub_location
+                line_results[index]['moved_to'] = {
+                    'location': location, 'sub_location': sub_location,
+                }
+
+            product_ids = list(dict.fromkeys(
+                found[option['purchase_id']].product_id for option in options
+            ))
+
+        return {
+            'received': newly_received,
+            'skipped': len(options) - newly_received,
+            'lines': line_results,
+            'product_ids': product_ids,
+        }
+
+    def _receipt_line_options(self, line: Any) -> Dict[str, Any]:
+        """One receipt line's options, validated (072 R6); refusals unprefixed."""
+        if not isinstance(line, dict):
+            raise ValidationError("A line must be an object")
+        _refuse_unknown_keys(line, RECEIVE_LINE_FIELDS, 'receipt line')
+
+        try:
+            purchase_id = whole_number(line.get('purchase_id'))
+        except (TypeError, ValueError):
+            raise ValidationError("Not a purchase id", field='purchase_id')
+
+        try:
+            count = self._validate_quantity(line.get('count'))
+        except ValidationError as refusal:
+            raise ValidationError(refusal.message, field='count')
+
+        destination_given = (
+            line.get('location') not in (None, '') or line.get('sub_location') not in (None, '')
+        )
+        notes = line['notes'] if 'notes' in line and line['notes'] is not None else _ABSENT
+        if notes is not _ABSENT:
+            notes = _clean(notes)
+        return {
+            'purchase_id': purchase_id,
+            'quantity': self._validate_purchase_quantity(line.get('quantity')),
+            'count': count,
+            'destination': (
+                self._validated_destination(line.get('location'), line.get('sub_location'))
+                if destination_given else None
+            ),
+            'notes': notes,
+        }
 
     def _apply_receipt(
         self, purchase: Purchase, product: Optional[Product], received: datetime
@@ -2455,7 +2879,8 @@ class CatalogService:
         prevent. The product page's own +/- controls are how a count gets fixed.
 
         Everything happens in one session (FR-012): the purchase, its attachment
-        rows, and any photo those attachments were the last reference to.
+        rows, any photo those attachments were the last reference to, and its
+        order's order-level data when this was the order's last line (072).
 
         Args:
             purchase_id: The purchase to remove.
@@ -2491,6 +2916,10 @@ class CatalogService:
             # delete-orphan, and product_attachments.purchase_id is ON DELETE
             # CASCADE. Flush so the reference check below sees that.
             session.flush()
+            # The order's order-level data goes with its last line (072 D1).
+            self._drop_orphaned_order_details(
+                session, deletion.vendor, deletion.supplier_order_reference
+            )
 
             # FR-006: the bytes go only when nothing else wants them.
             #
@@ -2537,6 +2966,7 @@ class CatalogService:
         supplier_order_reference: Optional[str] = None,
         order_line_number: Optional[Any] = None,
         notes: Optional[str] = None,
+        bundle_label: Optional[str] = None,
     ) -> Optional[Purchase]:
         """Correct a purchase in place (061, issue #192).
 
@@ -2560,7 +2990,13 @@ class CatalogService:
 
         Changing the vendor or the supplier order number moves the purchase
         between orders -- which is how a purchase recorded by hand is attached
-        to the order it belongs to.
+        to the order it belongs to. Moving an order's last purchase away
+        removes that order's order-level data (072 D1).
+
+        ``bundle_label`` names one of the order's bundles (072 D2); blank takes
+        the purchase out of its bundle. A purchase that keeps a bundle label
+        is checked against the order it ends up on, so moving a bundled
+        purchase to an order without that bundle is refused.
 
         Returns:
             The updated Purchase, or None when there is no such purchase --
@@ -2586,6 +3022,11 @@ class CatalogService:
                     raise ValidationError("Vendor is required on a purchase", field='vendor')
                 purchase.vendor = vendor_name
 
+            if (supplier_order_reference is not None
+                    and _clean(supplier_order_reference) != purchase.supplier_order_reference):
+                _refuse_slash_in_order_number(
+                    _clean(supplier_order_reference), 'supplier_order_reference'
+                )
             for field, value in (
                 ('vendor_item_id', vendor_item_id),
                 ('listing_title', listing_title),
@@ -2638,31 +3079,50 @@ class CatalogService:
                 and purchase.supplier_order_reference
                 and purchase.order_line_number is not None
             ):
-                # A re-capture pairs lines by this number (024): two purchases
-                # claiming one line would have it write to the wrong row.
-                taken = session.query(Purchase.id).filter(
-                    Purchase.id != purchase.id,
-                    Purchase.vendor == purchase.vendor,
-                    Purchase.supplier_order_reference == purchase.supplier_order_reference,
-                    Purchase.order_line_number == purchase.order_line_number,
-                ).first()
-                if taken is not None:
-                    raise ValidationError(
-                        f"Line {purchase.order_line_number} of {purchase.vendor} order "
-                        f"{purchase.supplier_order_reference} is already another purchase",
-                        field='order_line_number'
-                    )
+                self._refuse_taken_line(session, purchase)
+
+            moved = (purchase.vendor, purchase.supplier_order_reference) != line_key[:2]
+            if bundle_label is not None or (moved and purchase.bundle_label):
+                purchase.bundle_label = self._check_bundle_label(
+                    session, purchase.vendor, purchase.supplier_order_reference,
+                    purchase.bundle_label if bundle_label is None else bundle_label,
+                )
+            if moved:
+                self._drop_orphaned_order_details(session, line_key[0], line_key[1])
 
         logger.info(f"Updated purchase {purchase_id}")
         return self.get_purchase(purchase_id)
+
+    def _refuse_taken_line(self, session, purchase: Purchase) -> None:
+        """Refuse a purchase claiming a line of its order another purchase holds.
+
+        A re-capture pairs lines by this number (024): two purchases claiming
+        one line would have it write to the wrong row. Shared by
+        :meth:`update_purchase` and :meth:`record_purchase`.
+        """
+        if not purchase.supplier_order_reference or purchase.order_line_number is None:
+            return
+        taken = session.query(Purchase.id).filter(
+            Purchase.id != purchase.id,
+            Purchase.vendor == purchase.vendor,
+            Purchase.supplier_order_reference == purchase.supplier_order_reference,
+            Purchase.order_line_number == purchase.order_line_number,
+        ).first()
+        if taken is not None:
+            raise ValidationError(
+                f"Line {purchase.order_line_number} of {purchase.vendor} order "
+                f"{purchase.supplier_order_reference} is already another purchase",
+                field='order_line_number'
+            )
 
     def update_order(
         self,
         vendor_name: str,
         order_number: str,
         new_order_number: Any,
-        order_date: Any = None,
-        order_reference: Any = None,
+        order_date: Any = KEEP,
+        order_reference: Any = KEEP,
+        details: Any = None,
     ) -> int:
         """Correct an order's number, date and customer reference (061).
 
@@ -2675,26 +3135,42 @@ class CatalogService:
         mistyped number is not fixed by folding one order into another. A
         single purchase can still be moved with :meth:`update_purchase`.
 
+        The order's order-level data (072 D1) is renamed with it in the same
+        session, and ``details`` edits it.
+
         Args:
             vendor_name: The order's vendor, as stored on its purchases.
             order_number: Its number now.
             new_order_number: Its number after the edit. Required.
             order_date: The date ordered; blank clears it on every line.
+                :data:`KEEP`, the default, leaves every line's date alone.
             order_reference: The customer's reference; blank clears it.
+                :data:`KEEP`, the default, leaves every line's alone.
+            details: Optional order-level data (see
+                :meth:`_validate_order_details`). Keys given are written, keys
+                absent are left alone; ``bundles``, when given, is the order's
+                complete set, and removing one that lines still carry is
+                refused. Every value null and no bundles removes the data.
 
         Returns:
             How many lines were updated; 0 when the order has none.
 
         Raises:
             ValidationError: No number, a number already in use, an unreadable
-                date, or a date after one of the lines arrived.
+                date, a date after one of the lines arrived, bad order-level
+                data, or removing a bundle that lines still carry.
         """
         current = (order_number or '').strip()
         new_number = _clean(new_order_number)
         if not new_number:
             raise ValidationError("An order needs an order number", field='order_number')
-        ordered = _parse_datetime(order_date, 'order_date')
-        reference = _clean(order_reference)
+        if new_number != current:
+            _refuse_slash_in_order_number(new_number, 'order_number')
+        keep_date = order_date is KEEP
+        keep_reference = order_reference is KEEP
+        ordered = None if keep_date else _parse_datetime(order_date, 'order_date')
+        reference = None if keep_reference else _clean(order_reference)
+        validated_details = self._validate_order_details(details)
 
         with self._session() as session:
             lines = session.query(Purchase).filter(
@@ -2715,17 +3191,849 @@ class CatalogService:
                 )
 
             for purchase in lines:
-                line_date = _keep_time_if_same_day(ordered, purchase.order_date)
-                self._validate_receipt_order(line_date, purchase.received_date)
-                purchase.order_date = line_date
-                purchase.order_reference = reference
+                if not keep_date:
+                    line_date = _keep_time_if_same_day(ordered, purchase.order_date)
+                    self._validate_receipt_order(line_date, purchase.received_date)
+                    purchase.order_date = line_date
+                if not keep_reference:
+                    purchase.order_reference = reference
                 purchase.supplier_order_reference = new_number
+
+            if new_number != current:
+                self._rename_order_details(session, vendor_name, current, new_number)
+            self._write_order_details(
+                session, vendor_name, new_number, validated_details, replace=True
+            )
 
         logger.info(
             f"Updated {len(lines)} line(s) of {vendor_name} order {current}"
             + (f", now {new_number}" if new_number != current else '')
         )
         return len(lines)
+
+    def _rename_order_details(
+        self, session, vendor_name: str, old_number: str, new_number: str
+    ) -> None:
+        """Move an order's order-level data to its new number (072 D1).
+
+        Called once the order's lines carry the new number. Any row already
+        under the new number belongs to an order with no lines -- every caller
+        has just checked, or just moved those lines itself -- so it is an
+        orphan and gives way.
+        """
+        stale = session.query(OrderDetails).filter(
+            OrderDetails.vendor == vendor_name,
+            OrderDetails.order_number == new_number,
+        ).first()
+        if stale is not None:
+            session.delete(stale)
+            session.flush()
+        row = session.query(OrderDetails).filter(
+            OrderDetails.vendor == vendor_name,
+            OrderDetails.order_number == old_number,
+        ).first()
+        if row is not None:
+            row.order_number = new_number
+        session.flush()
+
+    # -- Orders over the API (072) -----------------------------------------
+    #
+    # An order is still derived: the purchases sharing a vendor and a supplier
+    # order number. What 072 adds is writing a whole order in one call, the
+    # optional order-level row (D1) and bundles (D2), and reading an order back
+    # as one shape. Every line is validated with the same helpers the web form
+    # uses, and each write is one session: all of it happens or none does.
+
+    def _validate_order_details(self, details: Any) -> Dict[str, Any]:
+        """Order-level data, checked before any session opens (072 FR-016).
+
+        Only the keys given are returned, so a caller can tell "leave alone"
+        (absent) from "clear" (``None``).
+
+        Args:
+            details: ``{total, shipping, tax, fees, notes, bundles: [{label,
+                price}]}``, any subset, or None.
+
+        Returns:
+            The validated subset: money as Decimal, notes cleaned, bundles as
+            ``[{'label': str, 'price': Optional[Decimal]}]``.
+
+        Raises:
+            ValidationError: An unknown key, a bad amount (naming its field),
+                or a bundle with a blank, over-long or repeated label.
+        """
+        if details is None:
+            return {}
+        if not isinstance(details, dict):
+            raise ValidationError("Order details must be an object", field='details')
+        _refuse_unknown_keys(details, ORDER_DETAIL_FIELDS, 'order detail')
+
+        validated: Dict[str, Any] = {}
+        for name in ORDER_DETAIL_MONEY_FIELDS:
+            if name in details:
+                validated[name] = self._validate_price(details[name], field=name)
+        if 'notes' in details:
+            validated['notes'] = _clean(details['notes'])
+
+        if 'bundles' in details:
+            bundles = details['bundles'] if details['bundles'] is not None else []
+            if not isinstance(bundles, list):
+                raise ValidationError("Bundles must be a list", field='bundles')
+            seen: Set[str] = set()
+            validated['bundles'] = []
+            for index, bundle in enumerate(bundles):
+                where = f'bundles[{index}]'
+                if not isinstance(bundle, dict):
+                    raise ValidationError(
+                        f"Bundle {index + 1} must be an object with a label and a price",
+                        field=where
+                    )
+                _refuse_unknown_keys(bundle, ORDER_BUNDLE_FIELDS, 'bundle', prefix=f'{where}.')
+                label = self._validate_bundle_label(bundle.get('label'), field=f'{where}.label')
+                if label is None:
+                    raise ValidationError(f"Bundle {index + 1} needs a label", field=f'{where}.label')
+                if _fold(label) in seen:
+                    raise ValidationError(
+                        f"The bundle label {label!r} is used twice on this order",
+                        field=f'{where}.label'
+                    )
+                seen.add(_fold(label))
+                validated['bundles'].append({
+                    'label': label,
+                    'price': self._validate_price(bundle.get('price'), field=f'{where}.price'),
+                })
+        return validated
+
+    def _validate_bundle_label(self, label: Any, field: str = 'bundle_label') -> Optional[str]:
+        """A bundle label: text up to the column width. Blank means none."""
+        if label is not None and not isinstance(label, str):
+            raise ValidationError("A bundle label must be text", field=field)
+        cleaned = _clean(label)
+        if cleaned is not None and len(cleaned) > MAX_BUNDLE_LABEL_LENGTH:
+            raise ValidationError(
+                f"A bundle label is at most {MAX_BUNDLE_LABEL_LENGTH} characters",
+                field=field, value=cleaned[:100]
+            )
+        return cleaned
+
+    def _write_order_details(
+        self,
+        session,
+        vendor: str,
+        number: str,
+        details: Dict[str, Any],
+        replace: bool,
+    ) -> Optional[OrderDetails]:
+        """Write validated order-level data onto an order, inside a session.
+
+        Creates the row when there is data and none exists (D1). Only the keys
+        in ``details`` are written. A row left with nothing in it -- every
+        value null and no bundles -- is deleted, so "no order-level data" is
+        always "no row".
+
+        Args:
+            session: The open session.
+            vendor: The order's vendor, as stored on its purchases.
+            number: The order's number.
+            details: What :meth:`_validate_order_details` returned.
+            replace: Whether ``bundles``, when given, is the order's complete
+                set (an order edit) or bundles to add (adding lines). Either
+                way a given label that exists has its price updated. Removing
+                a bundle that lines still carry is refused.
+
+        Returns:
+            The row, or None when the order has no order-level data.
+
+        Raises:
+            ValidationError: A bundle to remove still has lines.
+        """
+        row = session.query(OrderDetails).filter(
+            OrderDetails.vendor == vendor,
+            OrderDetails.order_number == number,
+        ).first()
+        if not details:
+            return row
+        if row is None:
+            row = OrderDetails(vendor=vendor, order_number=number)
+            session.add(row)
+
+        for name in ORDER_DETAIL_MONEY_FIELDS + ('notes',):
+            if name in details:
+                setattr(row, name, details[name])
+
+        if 'bundles' in details:
+            existing = {_fold(bundle.label): bundle for bundle in row.bundles}
+            given = {_fold(bundle['label']): bundle for bundle in details['bundles']}
+            if replace:
+                for key, bundle in existing.items():
+                    if key in given:
+                        continue
+                    in_use = session.query(Purchase.id).filter(
+                        Purchase.vendor == vendor,
+                        Purchase.supplier_order_reference == number,
+                        Purchase.bundle_label == bundle.label,
+                    ).first()
+                    if in_use is not None:
+                        raise ValidationError(
+                            f"Bundle {bundle.label!r} still has lines on {vendor} order "
+                            f"{number} -- take them out of it first",
+                            field='bundles'
+                        )
+                    row.bundles.remove(bundle)
+            for key, bundle in given.items():
+                if key in existing:
+                    # The stored label keeps its spelling: purchases carry it.
+                    existing[key].price = bundle['price']
+                else:
+                    row.bundles.append(OrderBundle(label=bundle['label'], price=bundle['price']))
+
+        if all(getattr(row, name) is None for name in ORDER_DETAIL_MONEY_FIELDS + ('notes',)) \
+                and not row.bundles:
+            if row.id is not None:
+                session.delete(row)
+            else:
+                session.expunge(row)
+            return None
+        session.flush()
+        return row
+
+    def _drop_orphaned_order_details(self, session, vendor: Optional[str], number: Optional[str]) -> None:
+        """Delete an order's details once no purchase carries the order (D1).
+
+        Called in the same session as the delete or move that may have taken
+        the order's last line, so order-level data never outlives its order.
+        """
+        if not vendor or not number:
+            return
+        session.flush()
+        if session.query(Purchase.id).filter(
+            Purchase.vendor == vendor,
+            Purchase.supplier_order_reference == number,
+        ).first() is not None:
+            return
+        row = session.query(OrderDetails).filter(
+            OrderDetails.vendor == vendor,
+            OrderDetails.order_number == number,
+        ).first()
+        if row is not None:
+            logger.info(f"Removing order-level data of {vendor} order {number}: it has no lines")
+            session.delete(row)
+
+    def _check_bundle_label(
+        self, session, vendor: str, number: Optional[str], label: Any
+    ) -> Optional[str]:
+        """The bundle a line names, as its order stores it (D2).
+
+        Returns:
+            The bundle's stored label, or None when ``label`` is blank.
+
+        Raises:
+            ValidationError: The purchase is on no order, or its order has no
+                bundle by that name.
+        """
+        label = self._validate_bundle_label(label)
+        if label is None:
+            return None
+        if not number:
+            raise ValidationError(
+                "A bundle label needs the purchase to be on an order", field='bundle_label'
+            )
+        row = session.query(OrderDetails).filter(
+            OrderDetails.vendor == vendor,
+            OrderDetails.order_number == number,
+        ).first()
+        for bundle in (row.bundles if row is not None else []):
+            if _fold(bundle.label) == _fold(label):
+                return bundle.label
+        raise ValidationError(
+            f"{vendor} order {number} has no bundle {label!r}", field='bundle_label'
+        )
+
+    def record_order(
+        self,
+        vendor: Any,
+        order_number: Any,
+        order_date: Any = None,
+        order_reference: Any = None,
+        lines: Any = None,
+        details: Any = None,
+    ) -> Dict[str, Any]:
+        """Record a whole order in one transaction (072 FR-010 to FR-016).
+
+        Every line is validated -- with the same helpers recording a single
+        purchase with a pack uses -- before anything is written, and the
+        products, purchases and order-level data are written in one session.
+        A refusal anywhere writes nothing, inline products included.
+
+        Args:
+            vendor: Who it came from.
+            order_number: The supplier's order number. An order of this vendor
+                with this number must not already exist.
+            order_date: When it was ordered.
+            order_reference: The customer's own reference, if any.
+            lines: One dict per line, keys from ``ORDER_LINE_FIELDS``: exactly
+                one of ``product`` (an internal code string or a product id
+                int) or ``new_product`` (``create_product`` keyword arguments);
+                ``quantity`` and ``unit_price``, or ``packs``, ``pack_size``
+                and ``pack_price``; optionally ``line_number`` (default: its
+                position, from 1), ``bundle_label``, ``vendor_item_id``,
+                ``listing_title``, ``listing_url``, ``notes``.
+            details: Optional order-level data, see
+                :meth:`_validate_order_details`. Each bundle given must be
+                named by at least one line.
+
+        Returns:
+            The order as :meth:`get_order` returns it.
+
+        Raises:
+            ValidationError: Anything refused. A line's refusal reads
+                ``"Line N: <the form's message>"`` with field
+                ``lines[i].<field>`` (R5).
+        """
+        vendor_name, number = self._order_key(vendor, order_number)
+        _refuse_slash_in_order_number(number, 'order_number')
+        ordered = _parse_datetime(order_date, 'order_date')
+        reference = _clean(order_reference)
+        validated_details = self._validate_order_details(details)
+        prepared = self._prepare_order_lines(
+            lines, vendor_name, number, ordered, reference, first_default=1
+        )
+        self._check_lines_bundles(prepared, validated_details.get('bundles', []), vendor_name, number)
+
+        with self._session() as session:
+            existing = session.query(func.count(Purchase.id)).filter(
+                Purchase.vendor == vendor_name,
+                Purchase.supplier_order_reference == number,
+            ).scalar()
+            if existing:
+                raise ValidationError(
+                    f"{vendor_name} order {number} already exists, with {existing} "
+                    f"line(s) -- add lines to it instead",
+                    field='order_number'
+                )
+            self._check_line_numbers(prepared, set(), vendor_name, number)
+            # Order-level data left at this key by an order that no longer has
+            # lines (a renamed McMaster order, say) is not this order's.
+            self._drop_orphaned_order_details(session, vendor_name, number)
+            session.flush()
+            self._write_order_details(session, vendor_name, number, validated_details, replace=True)
+            self._write_order_lines(session, prepared, vendor_name, number)
+            self._check_bundles_used(session, validated_details, vendor_name, number)
+
+        logger.info(f"Recorded {vendor_name} order {number}: {len(prepared)} line(s)")
+        return self.get_order(vendor_name, number)
+
+    def add_order_lines(
+        self,
+        vendor: Any,
+        order_number: Any,
+        lines: Any,
+        details: Any = None,
+    ) -> Dict[str, Any]:
+        """Add lines to an order that already has some (072 FR-015).
+
+        The same rules as :meth:`record_order`. The new lines take the order's
+        date and customer reference. A line number already on the order is
+        refused; omitted ones continue after the order's highest.
+
+        Args:
+            vendor: The order's vendor, as stored on its purchases.
+            order_number: The order's number.
+            lines: As for :meth:`record_order`.
+            details: Optional order-level data to merge in: fields given are
+                written, bundles given are added (or have their price
+                updated). Each bundle given must be named by a line of the
+                order once the lines are added.
+
+        Returns:
+            The order as :meth:`get_order` returns it.
+
+        Raises:
+            ItemNotFoundError: The order has no lines.
+            ValidationError: Anything refused, as :meth:`record_order`.
+        """
+        vendor_name, number = self._order_key(vendor, order_number)
+        current = self.find_order_lines_for(vendor_name, number)
+        if not current:
+            raise ItemNotFoundError(f"No {vendor_name} order {number}", item_id=number)
+        dated = [p.order_date for p in current if p.order_date is not None]
+        ordered = min(dated) if dated else None
+        reference = next((p.order_reference for p in current if p.order_reference), None)
+        highest = max((p.order_line_number or 0 for p in current), default=0)
+
+        validated_details = self._validate_order_details(details)
+        prepared = self._prepare_order_lines(
+            lines, vendor_name, number, ordered, reference, first_default=highest + 1
+        )
+
+        with self._session() as session:
+            taken = {
+                row.order_line_number for row in session.query(Purchase.order_line_number).filter(
+                    Purchase.vendor == vendor_name,
+                    Purchase.supplier_order_reference == number,
+                    Purchase.order_line_number.isnot(None),
+                )
+            }
+            self._check_line_numbers(prepared, taken, vendor_name, number)
+            self._write_order_details(session, vendor_name, number, validated_details, replace=False)
+            self._write_order_lines(session, prepared, vendor_name, number)
+            self._check_bundles_used(session, validated_details, vendor_name, number)
+
+        logger.info(f"Added {len(prepared)} line(s) to {vendor_name} order {number}")
+        return self.get_order(vendor_name, number)
+
+    def _order_key(self, vendor: Any, order_number: Any) -> Tuple[str, str]:
+        """An order's vendor and number, both required."""
+        vendor_name = _clean(vendor)
+        if not vendor_name:
+            raise ValidationError("Vendor is required on a purchase", field='vendor')
+        number = _clean(order_number)
+        if not number:
+            raise ValidationError("An order needs an order number", field='order_number')
+        return vendor_name, number
+
+    def _prepare_order_lines(
+        self,
+        lines: Any,
+        vendor: str,
+        number: str,
+        ordered: Optional[datetime],
+        reference: Optional[str],
+        first_default: int,
+    ) -> List[Dict[str, Any]]:
+        """Validate every line of an order before any session opens (R3, R5).
+
+        Returns:
+            Per line: ``index``, ``product`` (the reference, or None),
+            ``new_product`` (validated create_product values, or None),
+            ``columns`` (for ``Purchase``), ``line_number`` and
+            ``bundle_label`` (as given; checked against the order later).
+        """
+        if not isinstance(lines, list) or not lines:
+            raise ValidationError("An order needs at least one line", field='lines')
+
+        prepared = []
+        for index, line in enumerate(lines):
+            try:
+                prepared.append(self._prepare_order_line(
+                    index, line, vendor, number, ordered, reference, first_default + index
+                ))
+            except ValidationError as refusal:
+                raise _line_refusal(index, refusal)
+        return prepared
+
+    def _prepare_order_line(
+        self,
+        index: int,
+        line: Any,
+        vendor: str,
+        number: str,
+        ordered: Optional[datetime],
+        reference: Optional[str],
+        default_number: int,
+    ) -> Dict[str, Any]:
+        """One line of :meth:`_prepare_order_lines`; refusals are unprefixed."""
+        if not isinstance(line, dict):
+            raise ValidationError("A line must be an object")
+        _refuse_unknown_keys(line, ORDER_LINE_FIELDS, 'line')
+
+        has_product = line.get('product') is not None
+        has_new = line.get('new_product') is not None
+        if has_product == has_new:
+            raise ValidationError("Give exactly one of product or new_product", field='product')
+
+        new_product = None
+        if has_new:
+            spec = line['new_product']
+            if not isinstance(spec, dict):
+                raise ValidationError("new_product must be an object", field='new_product')
+            try:
+                _refuse_unknown_keys(spec, PRODUCT_FIELDS, 'product')
+                if 'description' not in spec:
+                    raise ValidationError("Description is required", field='description')
+                new_product = self._validated_product(**spec)
+            except ValidationError as refusal:
+                raise ValidationError(
+                    refusal.message,
+                    field=f'new_product.{refusal.field}' if refusal.field else 'new_product',
+                    value=refusal.value,
+                )
+        else:
+            reference_value = line['product']
+            if isinstance(reference_value, bool) or not isinstance(reference_value, (int, str)):
+                raise ValidationError(
+                    "A product is an internal code (text) or a product ID (whole number)",
+                    field='product'
+                )
+
+        if line.get('packs') not in (None, ''):
+            try:
+                self._validate_purchase_quantity(line['packs'])
+            except ValidationError as refusal:
+                raise ValidationError(refusal.message, field='packs')
+        columns = self._purchase_columns(
+            vendor=vendor,
+            vendor_item_id=line.get('vendor_item_id'),
+            listing_title=line.get('listing_title'),
+            listing_url=line.get('listing_url'),
+            order_date=ordered,
+            order_reference=reference,
+            supplier_order_reference=number,
+            notes=line.get('notes'),
+            **self._pack_columns(
+                line.get('packs'), line.get('pack_size'), line.get('pack_price'),
+                line.get('quantity'), line.get('unit_price'),
+            ),
+        )
+
+        try:
+            line_number = self._validate_order_line_number(line.get('line_number'))
+        except ValidationError as refusal:
+            raise ValidationError(refusal.message, field='line_number')
+
+        return {
+            'index': index,
+            'product': None if has_new else line['product'],
+            'new_product': new_product,
+            'columns': columns,
+            'line_number': line_number if line_number is not None else default_number,
+            'bundle_label': self._validate_bundle_label(line.get('bundle_label')),
+        }
+
+    def _check_line_numbers(
+        self, prepared: List[Dict[str, Any]], taken: Set[int], vendor: str, number: str
+    ) -> None:
+        """Line numbers unique within the order, the update form's message."""
+        used = set(taken)
+        for line in prepared:
+            if line['line_number'] in used:
+                raise _line_refusal(line['index'], ValidationError(
+                    f"Line {line['line_number']} of {vendor} order {number} is already "
+                    f"another purchase",
+                    field='line_number'
+                ))
+            used.add(line['line_number'])
+
+    def _check_lines_bundles(
+        self, prepared: List[Dict[str, Any]], bundles: List[Dict[str, Any]],
+        vendor: str, number: str,
+    ) -> None:
+        """For a new order: every line's bundle is one the order declares."""
+        declared = {_fold(bundle['label']): bundle['label'] for bundle in bundles}
+        for line in prepared:
+            label = line['bundle_label']
+            if label is None:
+                continue
+            if _fold(label) not in declared:
+                raise _line_refusal(line['index'], ValidationError(
+                    f"{vendor} order {number} has no bundle {label!r}", field='bundle_label'
+                ))
+            line['bundle_label'] = declared[_fold(label)]
+
+    def _check_bundles_used(
+        self, session, details: Dict[str, Any], vendor: str, number: str
+    ) -> None:
+        """Each bundle given with order lines is named by a line of the order."""
+        bundles = details.get('bundles', [])
+        if not bundles:
+            return
+        labels = {
+            _fold(row.bundle_label) for row in session.query(Purchase.bundle_label).filter(
+                Purchase.vendor == vendor,
+                Purchase.supplier_order_reference == number,
+                Purchase.bundle_label.isnot(None),
+            )
+        }
+        for index, bundle in enumerate(bundles):
+            if _fold(bundle['label']) not in labels:
+                raise ValidationError(
+                    f"Bundle {bundle['label']!r} has no lines in it", field=f'bundles[{index}].label'
+                )
+
+    def _write_order_lines(
+        self, session, prepared: List[Dict[str, Any]], vendor: str, number: str
+    ) -> None:
+        """Resolve every product, then insert inline products and the purchases.
+
+        Products named by code or id are all looked up before anything is
+        added, so an unknown one refuses the order with nothing written even
+        to the session.
+        """
+        resolved: Dict[int, Product] = {}
+        for line in prepared:
+            if line['product'] is not None:
+                try:
+                    resolved[line['index']] = self._order_line_product(session, line['product'])
+                except ValidationError as refusal:
+                    raise _line_refusal(line['index'], refusal)
+
+        for line in prepared:
+            try:
+                if line['new_product'] is not None:
+                    product = self._insert_product(session, line['new_product'])
+                else:
+                    product = resolved[line['index']]
+                bundle_label = line['bundle_label']
+                if bundle_label is not None:
+                    bundle_label = self._check_bundle_label(session, vendor, number, bundle_label)
+            except ValidationError as refusal:
+                field = refusal.field
+                if line['new_product'] is not None and field != 'bundle_label':
+                    field = f'new_product.{field}' if field else 'new_product'
+
+                raise _line_refusal(line['index'], refusal, field=field)
+            session.add(Purchase(
+                product_id=product.id,
+                order_line_number=line['line_number'],
+                bundle_label=bundle_label,
+                **line['columns'],
+            ))
+        session.flush()
+
+    def _order_line_product(self, session, reference: Any) -> Product:
+        """The product an order line names: an internal code or a product id."""
+        if isinstance(reference, int):
+            product = session.query(Product).filter(Product.id == reference).first()
+            if product is None:
+                raise ValidationError(f"Product {reference} not found", field='product')
+            return product
+        normalized = str(reference).strip().upper()
+        identifier = session.query(ProductIdentifier).filter(
+            ProductIdentifier.value == normalized,
+            ProductIdentifier.id_type == IdentifierType.INTERNAL.value,
+        ).first()
+        if identifier is None:
+            raise ValidationError(f"No product carries the code {reference}", field='product')
+        return session.query(Product).filter(Product.id == identifier.product_id).one()
+
+    def get_order_details(self, vendor: Any, order_number: Any) -> Optional[Dict[str, Any]]:
+        """An order's order-level data alone, for the order page (072 FR-065).
+
+        The ``details`` of :meth:`get_order`, without loading the lines again
+        -- the page already has them.
+
+        Returns:
+            ``{total, shipping, tax, fees, notes, bundles: [{label, price}]}``,
+            or None when the order has no order-level data.
+        """
+        vendor_name = _clean(vendor) or ''
+        number = _clean(order_number) or ''
+        if not (vendor_name and number):
+            return None
+        with self._session() as session:
+            row = session.query(OrderDetails).options(
+                selectinload(OrderDetails.bundles)
+            ).filter(
+                OrderDetails.vendor == vendor_name,
+                OrderDetails.order_number == number,
+            ).first()
+            return _order_details_dict(row)
+
+    def get_order(self, vendor: Any, order_number: Any) -> Dict[str, Any]:
+        """One order with its order-level data and every line (072 FR-031).
+
+        Returns:
+            An OrderDetail dict (data-model.md); money is Decimal and dates are
+            datetime, for the caller to render::
+
+                {vendor, order_number, order_date, order_reference,
+                 line_count, outstanding_count, status: 'open'|'complete',
+                 details: None | {total, shipping, tax, fees, notes,
+                                  bundles: [{label, price}]},
+                 lines: [OrderLine, ...]}   # by line number, then id
+
+            ``order_date`` is the earliest line's; ``order_reference`` the
+            first line's that has one. OrderLine is :func:`purchase_line`.
+
+        Raises:
+            ItemNotFoundError: No purchase carries this vendor and number.
+        """
+        vendor_name = _clean(vendor) or ''
+        number = _clean(order_number) or ''
+        with self._session() as session:
+            purchases = []
+            if vendor_name and number:
+                purchases = (
+                    session.query(Purchase)
+                    .options(selectinload(Purchase.product).selectinload(Product.identifiers))
+                    .filter(
+                        Purchase.vendor == vendor_name,
+                        Purchase.supplier_order_reference == number,
+                    )
+                    .all()
+                )
+            if not purchases:
+                raise ItemNotFoundError(f"No {vendor_name} order {number}", item_id=number)
+
+            counts = self._attachment_counts(session, [p.id for p in purchases])
+            purchases.sort(key=lambda p: (
+                p.order_line_number is None, p.order_line_number or 0, p.id
+            ))
+            row = session.query(OrderDetails).options(
+                selectinload(OrderDetails.bundles)
+            ).filter(
+                OrderDetails.vendor == vendor_name,
+                OrderDetails.order_number == number,
+            ).first()
+
+            dated = [p.order_date for p in purchases if p.order_date is not None]
+            outstanding = sum(1 for p in purchases if p.received_date is None)
+            return {
+                'vendor': purchases[0].vendor,
+                'order_number': number,
+                'order_date': min(dated) if dated else None,
+                'order_reference': next(
+                    (p.order_reference for p in purchases if p.order_reference), None
+                ),
+                'line_count': len(purchases),
+                'outstanding_count': outstanding,
+                'status': 'open' if outstanding else 'complete',
+                'details': _order_details_dict(row),
+                'lines': [purchase_line(p, counts.get(p.id, 0)) for p in purchases],
+            }
+
+    def list_orders(
+        self, status: Optional[str] = None, vendor: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Orders, most recent first, as the orders list shows them (072 FR-030).
+
+        Args:
+            status: ``'open'`` (anything outstanding), ``'complete'``, or None
+                for both.
+            vendor: Only this vendor's orders (case-insensitive), or None.
+
+        Returns:
+            OrderSummary dicts: ``{vendor, order_number, order_date,
+            line_count, outstanding_count, status}``.
+
+        Raises:
+            ValidationError: An unknown status.
+        """
+        wanted = _clean(status)
+        if wanted is not None and wanted not in ('open', 'complete'):
+            raise ValidationError(
+                f"Status must be open or complete: {status!r}", field='status'
+            )
+        vendor_name = _clean(vendor)
+        summaries = []
+        for order in self.find_captured_orders():
+            state = 'complete' if order.is_complete else 'open'
+            if wanted is not None and state != wanted:
+                continue
+            if vendor_name is not None and _fold(order.vendor) != _fold(vendor_name):
+                continue
+            summaries.append({
+                'vendor': order.vendor,
+                'order_number': order.order_number,
+                'order_date': order.order_date,
+                'line_count': order.line_count,
+                'outstanding_count': order.outstanding_count,
+                'status': state,
+            })
+        return summaries
+
+    def get_purchase_lines(self, purchase_ids: Iterable[int]) -> List[Dict[str, Any]]:
+        """Purchases as OrderLine dicts, in the order the ids were given.
+
+        For the API's purchase reads (one purchase, a product's history,
+        outstanding purchases), so a purchase reads the same everywhere an
+        order line does. Ids with no purchase are left out.
+        """
+        ids = [int(pid) for pid in purchase_ids]
+        if not ids:
+            return []
+        with self._session() as session:
+            purchases = {
+                p.id: p for p in session.query(Purchase)
+                .options(selectinload(Purchase.product).selectinload(Product.identifiers))
+                .filter(Purchase.id.in_(ids))
+            }
+            counts = self._attachment_counts(session, list(purchases))
+            return [
+                purchase_line(purchases[pid], counts.get(pid, 0))
+                for pid in ids if pid in purchases
+            ]
+
+    def _attachment_counts(self, session, purchase_ids: List[int]) -> Dict[int, int]:
+        """How many attachments each purchase has."""
+        if not purchase_ids:
+            return {}
+        return {
+            purchase_id: int(count)
+            for purchase_id, count in session.query(
+                ProductAttachment.purchase_id, func.count(ProductAttachment.id)
+            ).filter(
+                ProductAttachment.purchase_id.in_(purchase_ids)
+            ).group_by(ProductAttachment.purchase_id)
+        }
+
+    def receive_order(
+        self,
+        vendor_name: Any,
+        order_number: Any,
+        lines: Any = None,
+        received_date: Any = None,
+    ) -> Dict[str, Any]:
+        """Receive an order, or chosen lines of it, with per-line options (072 D3).
+
+        One transaction: every line is received, counted and moved, or none
+        is. See :meth:`_receive_lines` for the options and their order.
+
+        Args:
+            vendor_name: The order's vendor, as stored on its purchases.
+            order_number: The order's number.
+            lines: Receipt line dicts (``RECEIVE_LINE_FIELDS``): ``purchase_id``
+                and optionally ``quantity``, ``count``, ``location``,
+                ``sub_location``, ``notes``. None receives every line of the
+                order, as ordered.
+            received_date: When it arrived. Blank means now.
+
+        Returns:
+            A ReceiveResult dict, see :meth:`_receive_lines`.
+
+        Raises:
+            ItemNotFoundError: ``lines`` is None and the order has no lines.
+            ValidationError: Anything refused; nothing is written. A line's
+                refusal reads ``"Line N: ..."`` with field ``lines[i].<field>``.
+        """
+        vendor = _clean(vendor_name) or ''
+        number = _clean(order_number) or ''
+        if lines is None:
+            current = self.find_order_lines_for(vendor, number)
+            if not current:
+                raise ItemNotFoundError(f"No {vendor} order {number}", item_id=number)
+            lines = [{'purchase_id': p.id} for p in current]
+        return self._receive_result(
+            self._receive_lines(lines, received_date, order=(vendor, number), addressed=True)
+        )
+
+    def receive_purchase_lines(self, lines: Any, received_date: Any = None) -> Dict[str, Any]:
+        """Receive purchases from any orders, or none, with per-line options (072 FR-025).
+
+        :meth:`receive_order` without the one-order restriction: the
+        Outstanding Products workflow with counts and locations.
+
+        Args:
+            lines: Receipt line dicts, as for :meth:`receive_order`.
+            received_date: When they arrived. Blank means now.
+
+        Returns:
+            A ReceiveResult dict, see :meth:`_receive_lines`.
+
+        Raises:
+            ValidationError: Anything refused; nothing is written.
+        """
+        return self._receive_result(
+            self._receive_lines(lines, received_date, addressed=True)
+        )
+
+    def _receive_result(self, result: Dict[str, Any]) -> Dict[str, Any]:
+        """A receipt's result with its products loaded after the commit."""
+        result['products'] = [
+            product for product in (self.get_product(pid) for pid in result.pop('product_ids'))
+            if product is not None
+        ]
+        return result
 
     def _validate_stated_pack(
         self, pack_size: Any, pack_price: Any
@@ -2774,7 +4082,7 @@ class CatalogService:
             return None
 
         try:
-            value = int(quantity)
+            value = whole_number(quantity)
         except (TypeError, ValueError):
             raise ValidationError(
                 f"Purchase quantity must be a whole number: {quantity!r}", field='quantity'
@@ -2784,24 +4092,34 @@ class CatalogService:
             raise ValidationError("Purchase quantity must be greater than zero", field='quantity')
         return value
 
-    def _validate_price(self, price: Any) -> Optional[Decimal]:
-        """Constitution III: a price is a Decimal, and it is never built from a float"""
+    def _validate_price(self, price: Any, field: str = 'unit_price') -> Optional[Decimal]:
+        """Constitution III: a price is a Decimal, and it is never built from a float
+
+        Args:
+            price: The value to check.
+            field: The field a refusal names. Every money value goes through
+                here -- order totals and bundle prices too (072) -- so the
+                refusal says which one it was.
+        """
         if price is None or price == '':
             return None
 
         if isinstance(price, float):
             raise ValidationError(
                 "A price must not be a float -- pass a Decimal or a string",
-                field='unit_price', value=repr(price)
+                field=field, value=repr(price)
             )
 
         try:
             value = Decimal(str(price).strip())
         except (InvalidOperation, ValueError):
-            raise ValidationError(f"Not a price: {price!r}", field='unit_price')
+            raise ValidationError(f"Not a price: {price!r}", field=field)
+
+        if not value.is_finite():
+            raise ValidationError(f"Not a price: {price!r}", field=field)
 
         if value < 0:
-            raise ValidationError("A price cannot be negative", field='unit_price')
+            raise ValidationError("A price cannot be negative", field=field)
 
         # Rounded here rather than by the Numeric(10, 2) column, which does it
         # silently. See app/models.py:price_to_cents. PR #116 review.
@@ -3837,6 +5155,24 @@ class CatalogService:
         for row in stale:
             row.supplier_order_reference = cleaned
         session.flush()
+        # The order-level data follows the order (072 D1), as update_order
+        # carries it -- unless lines are still filed under the old number, in
+        # which case it is still theirs, or the new number already has its
+        # own, which is not this method's to discard.
+        left_behind = session.query(Purchase.id).filter(
+            Purchase.vendor == MCMASTER_VENDOR,
+            Purchase.supplier_order_reference == previous,
+        ).first()
+        already_there = session.query(OrderDetails.id).filter(
+            OrderDetails.vendor == MCMASTER_VENDOR,
+            OrderDetails.order_number == cleaned,
+        ).first()
+        if previous and left_behind is None:
+            if already_there is None:
+                self._rename_order_details(session, MCMASTER_VENDOR, previous, cleaned)
+            else:
+                # The new number keeps its own; the old number's has no order left.
+                self._drop_orphaned_order_details(session, MCMASTER_VENDOR, previous)
         logger.info(
             f"McMaster order {order.order_id} was renamed from {previous!r} "
             f"to {cleaned!r}; {len(stale)} purchase(s) refiled"
@@ -5648,7 +6984,7 @@ class CatalogService:
             return None
 
         try:
-            value = int(quantity)
+            value = whole_number(quantity)
         except (TypeError, ValueError):
             raise ValidationError(
                 f"Quantity must be a whole number: {quantity!r}", field='quantity'
@@ -5666,7 +7002,7 @@ class CatalogService:
             return None
 
         try:
-            value = int(threshold)
+            value = whole_number(threshold)
         except (TypeError, ValueError):
             raise ValidationError(
                 f"Reorder threshold must be a whole number: {threshold!r}",
@@ -5698,11 +7034,16 @@ class CatalogService:
 
 
 def _parse_datetime(value: Any, field: str) -> Optional[datetime]:
-    """Accept a datetime, an ISO string or a date input's YYYY-MM-DD."""
+    """Accept a datetime, an ISO string or a date input's YYYY-MM-DD.
+
+    Order and receipt dates are the operator's wall clock, stored naive (see
+    ``app/utils/clock.py``), so a value carrying an offset (``Z``, ``+02:00``)
+    is converted to local time and its offset dropped.
+    """
     if value is None or value == '':
         return None
     if isinstance(value, datetime):
-        return value
+        return _local_naive(value)
 
     text = str(value).strip()
     for fmt in ('%Y-%m-%dT%H:%M:%S', '%Y-%m-%d %H:%M:%S', '%Y-%m-%d'):
@@ -5712,9 +7053,28 @@ def _parse_datetime(value: Any, field: str) -> Optional[datetime]:
             continue
 
     try:
-        return datetime.fromisoformat(text)
+        return _local_naive(datetime.fromisoformat(text))
     except ValueError:
         raise ValidationError(f"Not a date: {value!r}", field=field)
+
+
+def _refuse_slash_in_order_number(number: Optional[str], field: str) -> None:
+    """Refuse an order number holding ``/``.
+
+    Orders are addressed as ``/api/orders/<vendor>/<number>``, and ``%2F`` is
+    decoded before routing, so such an order could never be addressed again.
+    """
+    if number and '/' in number:
+        raise ValidationError(
+            f"An order number cannot contain '/': {number!r}", field=field
+        )
+
+
+def _local_naive(value: datetime) -> datetime:
+    """``value`` on the local wall clock without an offset; naive values as given."""
+    if value.tzinfo is None:
+        return value
+    return value.astimezone().replace(tzinfo=None)
 
 
 def _keep_time_if_same_day(
@@ -5741,6 +7101,108 @@ def _clean(value: Any) -> Optional[str]:
         return None
     text = str(value).strip()
     return text or None
+
+
+# "Not given", where None is a value a caller may give on purpose.
+_ABSENT = object()
+
+
+def _receipt_lines(purchase_ids: Iterable[Any]) -> List[Dict[str, int]]:
+    """The web pages' ticked ids as receipt lines with no options.
+
+    One line per distinct id, in id order, as the pages have always been
+    received; an id that is not a number is refused with their message.
+    """
+    try:
+        ids = {int(pid) for pid in purchase_ids}
+    except (TypeError, ValueError):
+        raise ValidationError("Not a purchase id", field='purchase_id')
+    return [{'purchase_id': pid} for pid in sorted(ids)]
+
+
+def _line_refusal(
+    index: int, refusal: ValidationError, field: Optional[str] = None
+) -> ValidationError:
+    """A line's refusal, addressed to the line (072 R5).
+
+    ``"Line N: <message>"`` with field ``lines[i].<field>``: N is the line's
+    1-based position in the request, i its 0-based index. The message after
+    the prefix is the service's own, so it is the web form's wording.
+    """
+    named = field if field is not None else refusal.field
+    return ValidationError(
+        f"Line {index + 1}: {refusal.message}",
+        field=f"lines[{index}].{named}" if named else f"lines[{index}]",
+        value=refusal.value,
+    )
+
+
+def _refuse_unknown_keys(given: Dict[str, Any], allowed: Iterable[str], what: str,
+                         prefix: str = '') -> None:
+    """Refuse keys a caller's dict should not carry, naming them (072).
+
+    The API and MCP pass request dictionaries straight through; a misspelt
+    key silently ignored would be a value the caller believes was stored.
+    """
+    unknown = sorted(set(given) - set(allowed))
+    if unknown:
+        raise ValidationError(
+            f"Unknown {what} field(s): {', '.join(unknown)}", field=f'{prefix}{unknown[0]}'
+        )
+
+
+def purchase_line(purchase: Purchase, attachment_count: int = 0) -> Dict[str, Any]:
+    """One purchase as an OrderLine (072 data-model.md).
+
+    Read inside the session that loaded the purchase with its product and the
+    product's identifiers. Money is Decimal and dates are datetime; the API
+    and MCP layers render them.
+
+    Returns:
+        ``{purchase_id, line_number, product: {product_id, code, description},
+        quantity, unit_price, pack_size, pack_price, bundle_label, vendor,
+        order_number, order_reference, vendor_item_id, listing_title,
+        listing_url, notes, order_date, received_date, attachment_count}``.
+    """
+    product = purchase.product
+    return {
+        'purchase_id': purchase.id,
+        'line_number': purchase.order_line_number,
+        'product': {
+            'product_id': product.id,
+            'code': product.internal_code,
+            'description': product.description,
+        } if product is not None else None,
+        'quantity': purchase.quantity,
+        'unit_price': purchase.unit_price,
+        'pack_size': purchase.pack_size,
+        'pack_price': purchase.pack_price,
+        'bundle_label': purchase.bundle_label,
+        'vendor': purchase.vendor,
+        'order_number': purchase.supplier_order_reference,
+        'order_reference': purchase.order_reference,
+        'vendor_item_id': purchase.vendor_item_id,
+        'listing_title': purchase.listing_title,
+        'listing_url': purchase.listing_url,
+        'notes': purchase.notes,
+        'order_date': purchase.order_date,
+        'received_date': purchase.received_date,
+        'attachment_count': attachment_count,
+    }
+
+
+def _order_details_dict(row: Optional[OrderDetails]) -> Optional[Dict[str, Any]]:
+    """An order's order-level data, or None when it has none (072 D1)."""
+    if row is None:
+        return None
+    return {
+        'total': row.total,
+        'shipping': row.shipping,
+        'tax': row.tax,
+        'fees': row.fees,
+        'notes': row.notes,
+        'bundles': [{'label': bundle.label, 'price': bundle.price} for bundle in row.bundles],
+    }
 
 
 def _as_int(value: Any) -> Optional[int]:

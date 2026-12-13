@@ -2098,34 +2098,26 @@ def api_toggle_item_status(ja_id):
             }), 400
 
         service = _get_inventory_service()
+        try:
+            item = service.set_item_active(ja_id, active)
+        except StorageError:
+            return jsonify({
+                'success': False,
+                'message': f'Failed to update item {ja_id}'
+            }), 500
 
-        # Get the canonical row for this JA ID: prefer the active row,
-        # otherwise the latest inactive row with a deterministic tiebreak.
-        item = service.get_canonical_item(ja_id)
-        if not item:
+        if item is None:
             return jsonify({
                 'success': False,
                 'message': f'Item {ja_id} not found'
             }), 404
 
-        # Update active status
-        item.active = active
-
-        # Save changes
-        if service.update_item(item):
-
-            action = 'activated' if active else 'deactivated'
-            return jsonify({
-                'success': True,
-                'message': f'Item {ja_id} {action} successfully',
-                'active': active
-            })
-        else:
-            error_msg = f'Failed to update item {ja_id}'
-            return jsonify({
-                'success': False,
-                'message': error_msg
-            }), 500
+        action = 'activated' if active else 'deactivated'
+        return jsonify({
+            'success': True,
+            'message': f'Item {ja_id} {action} successfully',
+            'active': active
+        })
 
     except Exception as e:
         current_app.logger.error(f'Error toggling item status for {ja_id}: {e}')
@@ -2984,7 +2976,20 @@ def _upload_to_google_sheets(export_data, export_type):
 @bp.route('/api/items/<ja_id>/photos', methods=['POST'])
 @csrf.exempt
 def upload_photo(ja_id):
-    """Upload a photo for an inventory item"""
+    """Upload a photo for an inventory item.
+
+    Multipart takes one ``file`` (or ``photo``) part. A JSON body (072) takes
+    ``{urls: [...], files: [{filename, content_base64, content_type?}]}`` and
+    answers ``{results, photos}``: 201 when anything was stored, 400 when
+    nothing was.
+    """
+    if request.is_json:
+        return _add_item_photos_json(ja_id)
+    # The route is exempt for its JSON callers; the browser's multipart upload
+    # carries the token and must still be checked (outside the try below,
+    # which would turn the CSRF refusal into a 500).
+    if current_app.config.get('WTF_CSRF_ENABLED', True):
+        csrf.protect()
     try:
         from app.photo_service import PhotoService
         
@@ -3033,6 +3038,36 @@ def upload_photo(ja_id):
             'success': False,
             'error': f'Photo upload failed: {str(e)}'
         }), 500
+
+def _add_item_photos_json(ja_id: str):
+    """The JSON half of ``POST /api/items/<ja_id>/photos`` (072 US3).
+
+    Item photos have no content dedupe, so each entry is stored or refused.
+    """
+    from functools import partial
+
+    from app.photo_service import PhotoService
+    from app.services.listing_images import add_files
+    from app.utils.file_intake import entries_from_json, first_refusal, intake_status, outcome_json
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        raise ValidationError('Request body must be a JSON object', field='body')
+    entries = entries_from_json(body)
+
+    with PhotoService(_get_storage_backend()) as photo_service:
+        outcomes = add_files(entries, partial(photo_service.upload_photo, ja_id))
+        answer = {
+            'results': [outcome_json(o, lambda photo: photo.to_dict(), 'photo') for o in outcomes],
+            'photos': [photo.to_dict() for photo in photo_service.get_photos(ja_id)],
+        }
+
+    status = intake_status(outcomes)
+    answer['success'] = status != 400
+    if status == 400:
+        answer['error'] = first_refusal(outcomes)
+    return jsonify(answer), status
+
 
 @bp.route('/api/items/<ja_id>/photos', methods=['GET'])
 def get_item_photos(ja_id):

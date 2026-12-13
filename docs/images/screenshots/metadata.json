@@ -193,6 +193,22 @@
       }
     },
     {
+      "filename": "user-manual/order_details.png",
+      "capture_type": "viewport",
+      "timestamp": "2026-12-13T09:47:58.111201",
+      "details": {
+        "viewport_size": [
+          1920,
+          1080
+        ],
+        "full_page": true,
+        "wait_for_selector": "#order-lines",
+        "hide_selectors": [
+          ".toast-container"
+        ]
+      }
+    },
+    {
       "filename": "user-manual/order_edit.png",
       "capture_type": "viewport",
       "timestamp": "2026-10-22T06:13:36.963012",
