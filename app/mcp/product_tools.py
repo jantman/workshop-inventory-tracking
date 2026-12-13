@@ -12,11 +12,17 @@ from typing import Any
 
 from app.catalog_service import CatalogService
 from app.database import Product
-from app.exceptions import ItemNotFoundError, ValidationError
+from app.exceptions import (
+    CaptureDecisionRequired,
+    DuplicateItemError,
+    ItemNotFoundError,
+    ValidationError,
+)
 from app.mcp.item_tools import LABEL_PROPERTIES, label_outcome
 from app.mcp.tools import (
     PAGING_PROPERTIES,
     ToolError,
+    boolean,
     integer,
     nullable_string,
     paginate,
@@ -29,10 +35,14 @@ from app.mcp.tools import (
 from app.models import IdentifierType
 from app.product.routes import (
     LabelPrintError,
+    _asin_from_url,
     _get_catalog_service,
+    _mcmaster_part_from_url,
     _move_products,
     _print_product_label,
+    _vendor_from_url,
 )
+from app.utils.json_ready import json_ready
 
 PRODUCT_REF_PROPERTIES = {
     'code': string('The product\'s internal code (WIT plus ten characters, on its label).'),
@@ -205,6 +215,37 @@ _EDITABLE_PROPERTIES = {
 }
 
 
+NEW_PRODUCT_SCHEMA = schema({
+    **_EDITABLE_PROPERTIES,
+    'quantity': {'type': ['integer', 'null'], 'minimum': 0,
+                 'description': 'Count on hand; omit or null for not tracked.'},
+    'specifications': _SPECIFICATIONS,
+    'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Tag names.'},
+    'identifiers': {
+        'type': 'array',
+        'description': 'Identifiers to attach.',
+        'items': schema({
+            'type': string('Identifier type.',
+                           enum=[t.value for t in IdentifierType
+                                 if t is not IdentifierType.INTERNAL]),
+            'value': string('Identifier value.'),
+            'vendor': string('Vendor, for VENDOR and DISTRIBUTOR identifiers.'),
+        }, required=('type', 'value')),
+    },
+}, required=('description',))
+
+
+def product_fields(args: dict) -> dict:
+    """``add_product`` arguments as ``CatalogService.create_product`` keywords."""
+    fields = dict(args)
+    if 'identifiers' in fields:
+        fields['identifiers'] = [
+            {'id_type': i['type'], 'value': i['value'], 'vendor': i.get('vendor')}
+            for i in fields['identifiers']
+        ]
+    return fields
+
+
 @tool(
     name='add_product',
     title='Add a product',
@@ -212,35 +253,12 @@ _EDITABLE_PROPERTIES = {
         'Add a product to the catalog. Only the description is required. Returns the '
         'product with its new internal code. quantity omitted means the count is not tracked.'
     ),
-    input_schema=schema({
-        **_EDITABLE_PROPERTIES,
-        'quantity': {'type': ['integer', 'null'], 'minimum': 0,
-                     'description': 'Count on hand; omit or null for not tracked.'},
-        'specifications': _SPECIFICATIONS,
-        'tags': {'type': 'array', 'items': {'type': 'string'}, 'description': 'Tag names.'},
-        'identifiers': {
-            'type': 'array',
-            'description': 'Identifiers to attach.',
-            'items': schema({
-                'type': string('Identifier type.',
-                               enum=[t.value for t in IdentifierType
-                                     if t is not IdentifierType.INTERNAL]),
-                'value': string('Identifier value.'),
-                'vendor': string('Vendor, for VENDOR and DISTRIBUTOR identifiers.'),
-            }, required=('type', 'value')),
-        },
-    }, required=('description',)),
+    input_schema=NEW_PRODUCT_SCHEMA,
     read_only=False,
 )
 def add_product(args: dict) -> dict:
     service = _get_catalog_service()
-    fields = dict(args)
-    if 'identifiers' in fields:
-        fields['identifiers'] = [
-            {'id_type': i['type'], 'value': i['value'], 'vendor': i.get('vendor')}
-            for i in fields['identifiers']
-        ]
-    product = _service_call(service.create_product, **fields)
+    product = _service_call(service.create_product, **product_fields(args))
     return {'product': _detail(service, product.id)}
 
 
@@ -418,3 +436,178 @@ def print_product_labels(args: dict) -> dict:
         except LabelPrintError as e:
             failed.append({'code': product.internal_code, 'error': f'Failed to print label: {e}'})
     return label_outcome(printed, failed)
+
+
+# --------------------------------------------------------------------------
+# Identifiers, capture, scans, tags and categories (072)
+# --------------------------------------------------------------------------
+
+@tool(
+    name='add_product_identifier',
+    title='Add a product identifier',
+    description=(
+        'Attach an identifier (part number, UPC, vendor item id...) to a product. Refused '
+        'when another product already carries it, naming that product. A GTIN with a bad '
+        'check digit is refused unless override is true.'
+    ),
+    input_schema=schema({
+        **PRODUCT_REF_PROPERTIES,
+        'type': string('Identifier type.', enum=[t.value for t in IdentifierType
+                                                 if t is not IdentifierType.INTERNAL]),
+        'value': string('Identifier value.'),
+        'vendor': string('Vendor, for VENDOR and DISTRIBUTOR identifiers.'),
+        'override': boolean('Store a GTIN whose check digit failed anyway.'),
+    }, required=('type', 'value')),
+    read_only=False,
+)
+def add_product_identifier(args: dict) -> dict:
+    service = _get_catalog_service()
+    product = _resolve_product(service, args)
+    try:
+        _service_call(service.add_identifier, product.id, id_type=args['type'],
+                      value=args['value'], vendor=args.get('vendor'),
+                      override=args.get('override', False))
+    except DuplicateItemError as e:
+        owner = service.get_product(int(e.item_id)) if e.item_id else None
+        named = f'{owner.internal_code} ({owner.description})' if owner else e.item_id
+        raise ToolError(f'{e.message} -- it belongs to product {named}',
+                        details={'owning_product_id': int(e.item_id) if e.item_id else None})
+    return {'product': _detail(service, product.id)}
+
+
+@tool(
+    name='remove_product_identifier',
+    title='Remove a product identifier',
+    description=(
+        'Detach one identifier from a product, by the identifier_id get_product lists.'
+    ),
+    input_schema=schema({
+        **PRODUCT_REF_PROPERTIES,
+        'identifier_id': integer('The identifier row to remove.'),
+    }, required=('identifier_id',)),
+    read_only=False,
+    destructive=True,
+)
+def remove_product_identifier(args: dict) -> dict:
+    service = _get_catalog_service()
+    product = _resolve_product(service, args)
+    if not _service_call(service.remove_identifier, product.id, args['identifier_id']):
+        raise ToolError(f'Product {product.internal_code} has no identifier '
+                        f'{args["identifier_id"]}')
+    return {'product': _detail(service, product.id)}
+
+
+@tool(
+    name='capture_listing',
+    title='Capture a listing',
+    description=(
+        'Record an order for a vendor listing (URL) as an outstanding purchase, attached to '
+        'the product the listing\'s item id already names or a new one. The vendor and item '
+        'id are derived from the URL when not given. When the capture looks like one '
+        'already recorded, or the item id names a product without corroboration, it is '
+        'refused with details.assessment; call again with acknowledged_duplicate_of or '
+        'attach_to to decide.'
+    ),
+    input_schema=schema({
+        'url': string('The listing URL.'),
+        'description': string('Your own wording for the product, for a new one.'),
+        'unit_price': {'type': ['string', 'number'], 'description': 'Price of one item.'},
+        'quantity': integer('How many.', minimum=1),
+        'order_date': string('When it was ordered, YYYY-MM-DD; defaults to today.'),
+        'vendor': string('The vendor; derived from the URL when omitted.'),
+        'vendor_item_id': string('The vendor\'s item id; derived from the URL when omitted.'),
+        'listing_title': string('The listing\'s title, as the vendor wrote it.'),
+        'manufacturer': string('Manufacturer.'),
+        'manufacturer_part_number': string('Manufacturer part number.'),
+        'acknowledged_duplicate_of': integer('A purchase the assessment showed, to record '
+                                             'alongside anyway.'),
+        'attach_to': {'type': ['string', 'integer'],
+                      'description': '"new" for a new product, or a product ID to attach to.'},
+    }, required=('url',)),
+    read_only=False,
+)
+def capture_listing(args: dict) -> dict:
+    service = _get_catalog_service()
+    url = args['url'].strip()
+    unit_price = args.get('unit_price')
+    try:
+        purchase = service.capture_order(
+            vendor=args.get('vendor') or _vendor_from_url(url),
+            vendor_item_id=(args.get('vendor_item_id') or _asin_from_url(url)
+                            or _mcmaster_part_from_url(url)),
+            listing_title=args.get('listing_title'),
+            url=url,
+            unit_price=None if unit_price is None else str(unit_price),
+            quantity=args.get('quantity'),
+            order_date=args.get('order_date'),
+            description=args.get('description'),
+            manufacturer=args.get('manufacturer'),
+            manufacturer_part_number=args.get('manufacturer_part_number'),
+            acknowledged_duplicate_of=args.get('acknowledged_duplicate_of'),
+            attach_to=args.get('attach_to'),
+        )
+    except CaptureDecisionRequired as e:
+        raise ToolError(e.message, details={
+            'assessment': json_ready(e.assessment.to_dict()) if e.assessment else None,
+        })
+    except (ValidationError, ItemNotFoundError) as e:
+        raise ToolError(e.message)
+    return {'purchase': json_ready(service.get_purchase_lines([purchase.id])[0])}
+
+
+@tool(
+    name='resolve_scan',
+    title='Resolve a scan',
+    description=(
+        'What a scanned or typed code is: a product we hold, a line of a captured order to '
+        'receive, an inventory item, or unknown (with what to prefill or search for).'
+    ),
+    input_schema=schema({'scan': string('The text exactly as scanned or typed.')},
+                        required=('scan',)),
+    read_only=True,
+)
+def resolve_scan(args: dict) -> dict:
+    return json_ready(_get_catalog_service().scan(args['scan']).to_dict())
+
+
+@tool(
+    name='list_tags',
+    title='List tags',
+    description='Every product tag with how many products carry it, alphabetically.',
+    input_schema=schema({}),
+    read_only=True,
+)
+def list_tags(args: dict) -> dict:
+    return {'tags': [{'name': t['name'], 'count': t['count']}
+                     for t in _get_catalog_service().tag_list_with_counts()]}
+
+
+@tool(
+    name='rename_tag',
+    title='Rename a tag',
+    description='Rename a tag on every product; when the new name exists the two are merged.',
+    input_schema=schema({'old_name': string('The tag now.'), 'new_name': string('Its new name.')},
+                        required=('old_name', 'new_name')),
+    read_only=False,
+    idempotent=True,
+)
+def rename_tag(args: dict) -> dict:
+    return _service_call(_get_catalog_service().rename_tag, args['old_name'], args['new_name'])
+
+
+@tool(
+    name='rename_category',
+    title='Rename a category',
+    description=(
+        'Rename a category path, carrying its sub-categories and their products. All or '
+        'nothing.'
+    ),
+    input_schema=schema({'old_path': string('The category now, e.g. "electronics/ics".'),
+                         'new_path': string('What it becomes.')},
+                        required=('old_path', 'new_path')),
+    read_only=False,
+    idempotent=True,
+)
+def rename_category(args: dict) -> dict:
+    return _service_call(_get_catalog_service().rename_category,
+                         args['old_path'], args['new_path'])

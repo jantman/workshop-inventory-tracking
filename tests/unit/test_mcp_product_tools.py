@@ -48,7 +48,8 @@ class TestReads:
         assert by_code['quantity_tracked'] is True
         assert by_code['quantity_counted_at'] is not None
         assert by_code['tags'] == ['blue']
-        assert {'type': 'MPN', 'value': 'BW-1', 'vendor': None} in by_code['identifiers']
+        assert {'type': 'MPN', 'value': 'BW-1', 'vendor': None} in [
+            {k: v for k, v in i.items() if k != 'identifier_id'} for i in by_code['identifiers']]
 
     def test_get_needs_exactly_one_reference(self, client, service):
         product = service.create_product(description='Blue widget')
@@ -249,3 +250,80 @@ class TestPrintProductLabels:
         error = fails(client, 'print_product_labels', {'products': [one.id],
                                                        'label_type': 'Sato 2x4'})['error']
         assert 'printer jammed' in error
+
+
+@pytest.mark.unit
+class TestIdentifiers:
+    def test_add_and_remove(self, client, service):
+        product = service.create_product(description='Widget')
+        added = ok(client, 'add_product_identifier', {
+            'product_id': product.id, 'type': 'MPN', 'value': 'W-77'})['product']
+        mpn = next(i for i in added['identifiers'] if i['type'] == 'MPN')
+        assert mpn['value'] == 'W-77'
+
+        removed = ok(client, 'remove_product_identifier', {
+            'code': product.internal_code, 'identifier_id': mpn['identifier_id']})['product']
+        assert all(i['type'] != 'MPN' for i in removed['identifiers'])
+        assert 'no identifier' in fails(client, 'remove_product_identifier', {
+            'product_id': product.id, 'identifier_id': mpn['identifier_id']})['error']
+
+    def test_duplicate_names_the_owner(self, client, service):
+        owner = service.create_product(description='Owner part',
+                                       identifiers=[{'id_type': 'MPN', 'value': 'DUP-1'}])
+        other = service.create_product(description='Other part')
+        failure = fails(client, 'add_product_identifier', {
+            'product_id': other.id, 'type': 'MPN', 'value': 'DUP-1'})
+        assert owner.internal_code in failure['error']
+        assert failure['details'] == {'owning_product_id': owner.id}
+
+    def test_bad_value_and_unknown_product(self, client, service):
+        product = service.create_product(description='Widget')
+        fails(client, 'add_product_identifier', {'product_id': product.id, 'type': 'UPC',
+                                                 'value': '123'})
+        fails(client, 'add_product_identifier', {'product_id': 999999, 'type': 'MPN',
+                                                 'value': 'X'})
+
+
+@pytest.mark.unit
+class TestCaptureAndScan:
+    URL = 'https://www.amazon.com/dp/B00TEST123'
+
+    def test_capture_derives_vendor_and_item_id(self, client, service):
+        purchase = ok(client, 'capture_listing', {
+            'url': self.URL, 'description': 'Test gizmo', 'unit_price': 9.99,
+            'quantity': 2})['purchase']
+        assert (purchase['vendor'], purchase['vendor_item_id']) == ('Amazon', 'B00TEST123')
+        assert (purchase['unit_price'], purchase['quantity']) == ('9.99', 2)
+        assert purchase['received_date'] is None
+
+        failure = fails(client, 'capture_listing', {
+            'url': self.URL, 'description': 'Test gizmo', 'unit_price': 9.99, 'quantity': 2})
+        assert 'assessment' in failure['details']
+
+        scan = ok(client, 'resolve_scan', {'scan': purchase['product']['code']})
+        assert scan['outcome'] == 'product'
+        assert scan['product']['id'] == purchase['product']['product_id']
+
+    def test_capture_refusal(self, client):
+        fails(client, 'capture_listing', {'url': self.URL, 'unit_price': 'abc'})
+
+
+@pytest.mark.unit
+class TestTagsAndCategories:
+    def test_list_and_rename_tag(self, client, service):
+        service.create_product(description='A', tags=['red', 'blue'])
+        service.create_product(description='B', tags=['red'])
+        assert ok(client, 'list_tags')['tags'] == [{'name': 'blue', 'count': 1},
+                                                   {'name': 'red', 'count': 2}]
+        report = ok(client, 'rename_tag', {'old_name': 'red', 'new_name': 'crimson'})
+        assert report['products'] == 2
+        assert [t['name'] for t in ok(client, 'list_tags')['tags']] == ['blue', 'crimson']
+        fails(client, 'rename_tag', {'old_name': 'nope', 'new_name': 'x'})
+
+    def test_rename_category(self, client, service):
+        product = service.create_product(description='A', category_path='hardware/screws')
+        report = ok(client, 'rename_category', {'old_path': 'hardware',
+                                                'new_path': 'fasteners'})
+        assert report['products'] == 1
+        assert service.get_product(product.id).category_path == 'fasteners/screws'
+        fails(client, 'rename_category', {'old_path': 'nope', 'new_path': 'x'})

@@ -377,3 +377,19 @@ class TestPrintItemLabels:
                                                    'label_type': 'Sato 1x2',
                                                    'label_count': 100})
         assert printed == []
+
+
+@pytest.mark.unit
+class TestSetItemActive:
+    def test_deactivate_and_reactivate(self, client, test_storage):
+        seed_item(test_storage, 'JA000301')
+        item = ok(client, 'set_item_active', {'ja_id': 'ja000301', 'active': False})['item']
+        assert item['active'] is False
+        item = ok(client, 'set_item_active', {'ja_id': 'JA000301', 'active': True})['item']
+        assert item['active'] is True
+        assert item_count(test_storage) == 1
+
+    def test_refusals(self, client):
+        assert 'not found' in fails(client, 'set_item_active',
+                                    {'ja_id': 'JA999999', 'active': True})['error']
+        fails(client, 'set_item_active', {'ja_id': 'JA999999', 'active': 'yes'})
