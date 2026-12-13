@@ -60,10 +60,10 @@ only.
 
 ## Phase 8: MCP tools
 
-- [ ] T025 [P] `app/mcp/order_tools.py`: record_order, add_order_lines, list_orders, get_order, edit_order, receive_order, receive_purchases, list_outstanding_purchases, list_purchases, record_purchase, edit_purchase, delete_purchase; shapes in `app/mcp/tools.py`
-- [ ] T026 [P] `app/mcp/attachment_tools.py`: add_attachments, list_attachments, delete_attachment, reorder_attachments, add_item_photos, list_item_photos, delete_item_photo, copy_item_photos
-- [ ] T027 `app/mcp/product_tools.py` (add/remove identifier, capture_listing, resolve_scan, list_tags, rename_tag, rename_category) and `app/mcp/item_tools.py` (set_item_active); import new modules in `app/mcp/routes.py`
-- [ ] T028 Tool tests in `tests/unit/test_mcp_order_tools.py`, `tests/unit/test_mcp_attachment_tools.py`, additions to `tests/unit/test_mcp_product_tools.py` / `test_mcp_item_tools.py`, and the SC-001 end-to-end MCP workflow in `tests/unit/test_mcp_order_workflow.py`; update any tool-count assertion in `test_mcp_protocol.py`
+- [X] T025 [P] `app/mcp/order_tools.py`: record_order, add_order_lines, list_orders, get_order, edit_order, receive_order, receive_purchases, list_outstanding_purchases, list_purchases, record_purchase, edit_purchase, delete_purchase; shapes in `app/mcp/tools.py`
+- [X] T026 [P] `app/mcp/attachment_tools.py`: add_attachments, list_attachments, delete_attachment, reorder_attachments, add_item_photos, list_item_photos, delete_item_photo, copy_item_photos
+- [X] T027 `app/mcp/product_tools.py` (add/remove identifier, capture_listing, resolve_scan, list_tags, rename_tag, rename_category) and `app/mcp/item_tools.py` (set_item_active); import new modules in `app/mcp/routes.py`
+- [X] T028 Tool tests in `tests/unit/test_mcp_order_tools.py`, `tests/unit/test_mcp_attachment_tools.py`, additions to `tests/unit/test_mcp_product_tools.py` / `test_mcp_item_tools.py`, and the SC-001 end-to-end MCP workflow in `tests/unit/test_mcp_order_workflow.py`; update any tool-count assertion in `test_mcp_protocol.py`
 
 ## Phase 9: UI, docs, polish
 
