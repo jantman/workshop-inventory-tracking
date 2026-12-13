@@ -256,6 +256,21 @@ Invalid: 1/4x20, M10-1.5, 1/2 Acme thread
 console.log(localStorage.getItem('formData'));
 ```
 
+### "File is ... MB; the largest file this server can store is ... MB"
+
+**Symptoms:**
+- A photo or attachment under 20 MB is refused with this message
+- The startup log has `Database max_allowed_packet is ...: files larger than ... MB will be refused`
+- An upload is refused with `File cannot be stored: it needs ... MB in one database statement`
+
+**Cause:** The database server's `max_allowed_packet` is too small for the
+application's 20 MB file limit. The application lowers its limit to what the
+server can store rather than send a file the server would reject.
+
+**Solution:** Set `max_allowed_packet = 64M` on the MariaDB server, restart
+it, then restart the application. See "MariaDB Setup" in the
+[deployment guide](deployment-guide.md).
+
 ### Cannot Submit Form
 
 #### Common Issues

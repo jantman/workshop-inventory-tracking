@@ -75,6 +75,29 @@ def _build_digikey_client(config):
     )
 
 
+def _read_database_file_limit(app: Flask) -> None:
+    """Ask the database how large a statement it accepts, and warn if that
+    lowers the file size limit (issue #232).
+
+    Done here so the warning is in the startup log rather than waiting for
+    the first upload. Must never stop the application starting: PhotoService
+    asks again on first use if this could not.
+    """
+    uri = app.config.get('SQLALCHEMY_DATABASE_URI')
+    if app.config.get('TESTING') or not uri:
+        return
+    from sqlalchemy import create_engine
+    from app.photo_service import PhotoService
+    try:
+        engine = create_engine(uri)
+        try:
+            PhotoService.read_server_limit(engine)
+        finally:
+            engine.dispose()
+    except Exception as e:
+        app.logger.info(f"Could not check the database's max_allowed_packet: {e}")
+
+
 def create_app(config_class=Config, storage_backend=None):
     """
     Create Flask application factory with optional storage backend injection.
@@ -169,5 +192,14 @@ def create_app(config_class=Config, storage_backend=None):
     @app.context_processor
     def inject_version():
         return {'app_version': __version__}
+
+    _read_database_file_limit(app)
+
+    # The upload control states and pre-checks this rather than a fixed 20 MB,
+    # which a database server with a small max_allowed_packet cannot store.
+    @app.context_processor
+    def inject_max_upload_bytes():
+        from app.photo_service import PhotoService
+        return {'max_upload_bytes': PhotoService.effective_max_file_size()}
 
     return app

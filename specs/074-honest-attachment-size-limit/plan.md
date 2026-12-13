@@ -74,7 +74,7 @@ Files a contributor edits for this feature:
 - `migrations/versions/`: one new revision
 - `app/__init__.py`: read the setting at startup; context processor for the limit
 - `app/services/listing_images.py`: use the effective limit when skipping fetched files
-- `app/templates/base.html`, `app/templates/handheld/base.html`, `app/static/js/photo-manager.js`: the upload control's limit
+- `app/templates/base.html`, `app/static/js/photo-manager.js`: the upload control's limit (the handheld base template extends `base.html`)
 - `tests/test_database.py`: test server at the documented packet size
 - `tests/unit/test_file_size_limit.py`, `tests/e2e/test_file_size_limit.py`: new
 - `docs/deployment-guide.md`, `docs/user-manual.md`, `docs/troubleshooting-guide.md`

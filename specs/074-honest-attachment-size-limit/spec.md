@@ -177,12 +177,14 @@ deployment guide's database section.
   to the database, with a validation message (not a server error) that states the
   file's size, the effective limit, and, when the server's setting is what lowered
   the limit, the setting to raise.
-- **FR-004**: No file MUST be able to fail at the database for its size. A file under
-  the effective limit that still cannot fit in one statement MUST get the same kind
-  of refusal as FR-003.
-- **FR-005**: A file that the server can store MUST NOT be refused for size. In
-  particular the limit on a default server MUST NOT fall below what was stored
-  successfully before this change.
+- **FR-004**: No file MUST be able to fail at the database for exceeding the server's
+  packet setting or the original's column. A file under the effective limit that
+  still cannot fit in one statement MUST get the same kind of refusal as FR-003.
+- **FR-005**: The effective limit MUST NOT be so cautious that it refuses the files
+  the issue reports as stored on a default server (up to 11.4 MB). It is one stated
+  number, so on a server below the documented setting it MAY refuse a file a little
+  over it that would have fitted; that is the price of a limit the owner can be told
+  in advance.
 - **FR-006**: The stored-file column MUST be widened by a reversible schema migration
   so that a file of the full 20 MB can be stored. Existing files MUST be unchanged by
   it. Reversing it MUST refuse to proceed, with a stated reason, while any stored
@@ -193,8 +195,9 @@ deployment guide's database section.
   setting lowers the limit below 20 MB, naming the setting's value, the effective
   limit and the documented setting. It MUST NOT fail to start for this reason, nor
   when the setting cannot be read.
-- **FR-009**: The web upload control MUST state and pre-check the effective limit
-  rather than a fixed 20 MB.
+- **FR-009**: The web upload control that states a limit and pre-checks it (the photo
+  control) MUST use the effective limit rather than a fixed 20 MB. The attachment
+  control states no limit and shows the server's refusal; it is unchanged.
 - **FR-010**: The deployment guide MUST state the packet setting the default limit
   needs, how to set it, and that the application must be restarted to notice a
   change. The user manual MUST describe the limit as in User Story 3.
@@ -249,3 +252,8 @@ deployment guide's database section.
   noticeable time during the upgrade; the deployment guide's upgrade steps already
   cover running migrations.
 - **Chunked or on-disk storage is out of scope**, by the owner's decision.
+- **A PDF that cannot be rendered is a separate defect.** When no preview can be made
+  of a PDF, the application stores the PDF itself as its thumbnail, and the thumbnail
+  column holds 64 KiB. Such a PDF over 64 KiB fails at the database today and still
+  will. It predates this feature, is not what the issue reports, and is recorded in
+  research.md R5 and the pull request rather than fixed here.

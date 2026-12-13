@@ -8,7 +8,7 @@ with proper constraints to ensure data integrity.
 
 from sqlalchemy import Column, Integer, String, DateTime, Boolean, Text, UniqueConstraint, CheckConstraint, LargeBinary, ForeignKey, Index
 from sqlalchemy.sql.sqltypes import Numeric
-from sqlalchemy.dialects.mysql import MEDIUMBLOB, MEDIUMTEXT
+from sqlalchemy.dialects.mysql import LONGBLOB, MEDIUMBLOB, MEDIUMTEXT
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import declarative_base, relationship
 from datetime import datetime, timedelta
@@ -706,7 +706,8 @@ class Photo(Base):
     # Use MEDIUMBLOB for MySQL/MariaDB, fall back to LargeBinary for SQLite tests
     thumbnail_data = Column(LargeBinary, nullable=False)  # ~150px compressed (BLOB, up to 64KB)
     medium_data = Column(LargeBinary().with_variant(MEDIUMBLOB, 'mysql'), nullable=False)  # ~800px compressed (MEDIUMBLOB on MySQL, up to 16MB)
-    original_data = Column(LargeBinary().with_variant(MEDIUMBLOB, 'mysql'), nullable=False)  # Original up to 20MB (MEDIUMBLOB on MySQL, up to 16MB)
+    # LONGBLOB: a MEDIUMBLOB stops at 16,777,215 bytes, under the 20 MB limit (issue #232).
+    original_data = Column(LargeBinary().with_variant(LONGBLOB, 'mysql'), nullable=False)  # Original, up to PhotoService.MAX_FILE_SIZE
 
     # Optional hash for deduplication
     sha256_hash = Column(String(64), nullable=True, index=True)  # SHA256 hash of original data

@@ -11,7 +11,7 @@ import logging
 from typing import List, Optional, Dict, Any, Tuple
 from PIL import Image, ImageOps
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy import create_engine, and_, func
+from sqlalchemy import create_engine, and_, func, text
 
 from .database import Photo, ItemPhotoAssociation, InventoryItem, Product, ProductAttachment, Purchase
 from .exceptions import ItemNotFoundError, ValidationError
@@ -28,6 +28,52 @@ try:
 except ImportError:
     PDF_SUPPORT = False
     logger.warning("PyMuPDF not available - PDF thumbnail generation will use fallback")
+
+MIB = 1024 * 1024
+
+# What one INSERT into photos carries besides the original: the medium
+# rendition, the thumbnail, the SQL text and the other columns. An 800px JPEG
+# is a few hundred KiB, so 1 MiB is generous (074 research R3).
+_RENDITION_ALLOWANCE = MIB
+# The SQL text and the non-blob columns of that INSERT (074 research R2).
+_STATEMENT_ALLOWANCE = 64 * 1024
+# PyMySQL sends parameters inline and puts a backslash before each of these
+# bytes, so a blob takes more room in the statement than its length.
+# tests/e2e/test_file_size_limit.py pins this to the real server.
+_ESCAPED_BYTES = (b'\x00', b'\n', b'\r', b'\x1a', b'"', b"'", b'\\')
+# The packet size the deployment guide tells the owner to set: the full
+# MAX_FILE_SIZE fits in it whatever the file contains.
+_DOCUMENTED_PACKET = '64M'
+_DOCUMENTED_PACKET_BYTES = 64 * MIB
+
+
+def _mb_down(size: int) -> str:
+    """``size`` in MB to one decimal, rounded down. For limits."""
+    tenths = size * 10 // MIB
+    return f"{tenths // 10}.{tenths % 10}"
+
+
+def _mb_up(size: int) -> str:
+    """``size`` in MB to one decimal, rounded up. For a file that is over a
+    limit, so that it never reads as equal to it."""
+    tenths = -(-size * 10 // MIB)
+    return f"{tenths // 10}.{tenths % 10}"
+
+
+def _packet_label(size: int) -> str:
+    """``max_allowed_packet`` the way the server's configuration writes it."""
+    if size % MIB == 0:
+        return f"{size // MIB}M"
+    return f"{size} bytes"
+
+
+def _statement_size(*blobs: bytes) -> int:
+    """Bytes the photos INSERT carrying ``blobs`` occupies on the wire."""
+    size = _STATEMENT_ALLOWANCE
+    for blob in blobs:
+        size += len(blob) + sum(blob.count(byte) for byte in _ESCAPED_BYTES)
+    return size
+
 
 class PhotoService:
     """Service for managing inventory item photos
@@ -51,7 +97,13 @@ class PhotoService:
     # Image processing settings
     THUMBNAIL_SIZE = (150, 150)
     MEDIUM_SIZE = (800, 800)
+    # The application's limit. What a given installation can actually store
+    # may be lower: see effective_max_file_size().
     MAX_FILE_SIZE = 20 * 1024 * 1024  # 20MB
+    # The database server's max_allowed_packet in bytes, read once per process
+    # by read_server_limit(). None until it has been read, and for a backend
+    # that has no such setting (SQLite in the unit suite).
+    max_allowed_packet: Optional[int] = None
     MAX_PHOTOS_PER_ITEM = 10
     # A separate cap from MAX_PHOTOS_PER_ITEM rather than a reuse of it: a
     # product accumulates datasheets and wiring diagrams over years, an
@@ -74,7 +126,101 @@ class PhotoService:
         
         self.Session = sessionmaker(bind=self.engine)
         self.session = self.Session()
-    
+
+        # Normally read at startup (create_app). This covers a database that
+        # was unreachable then, and callers that never build the app.
+        if PhotoService.max_allowed_packet is None:
+            PhotoService.read_server_limit(self.engine)
+
+    @classmethod
+    def read_server_limit(cls, engine: Any) -> None:
+        """Learn the server's ``max_allowed_packet`` and warn if it lowers the limit.
+
+        One statement carries a file's bytes, and the server drops the
+        connection when a statement is larger than this setting (issue #232).
+        Never raises: an unreadable setting leaves the application limit in
+        force, which is what applied before.
+        """
+        if engine.dialect.name != 'mysql':
+            return
+        try:
+            with engine.connect() as conn:
+                packet = int(conn.execute(text("SELECT @@max_allowed_packet")).scalar())
+        except Exception as e:
+            logger.info(f"Could not read max_allowed_packet from the database: {e}")
+            return
+
+        cls.max_allowed_packet = packet
+        limit = cls.effective_max_file_size()
+        if limit < cls.MAX_FILE_SIZE:
+            logger.warning(
+                f"Database max_allowed_packet is {_packet_label(packet)}: files larger "
+                f"than {_mb_down(limit)} MB will be refused. Set "
+                f"max_allowed_packet={_DOCUMENTED_PACKET} on the database server and "
+                f"restart to allow {_mb_down(cls.MAX_FILE_SIZE)} MB."
+            )
+
+    @classmethod
+    def effective_max_file_size(cls) -> int:
+        """The largest file this installation accepts, in bytes.
+
+        The lower of MAX_FILE_SIZE and what the server's packet size leaves
+        for the original once the renditions and typical escaping growth
+        (3%) are allowed for. A file under this can still be too large for
+        one statement if its bytes escape badly; _check_statement_size
+        settles that exactly.
+        """
+        packet = cls.max_allowed_packet
+        if packet is None:
+            return cls.MAX_FILE_SIZE
+        # Never less than a quarter of the packet, so a very small setting
+        # gives a small limit rather than zero or a negative one.
+        fits = max((packet - _RENDITION_ALLOWANCE) * 100 // 103, packet // 4)
+        return min(cls.MAX_FILE_SIZE, fits)
+
+    def _check_file_size(self, file_data: bytes) -> None:
+        """Refuse a file over the effective limit, saying what the limit is."""
+        limit = self.effective_max_file_size()
+        if len(file_data) <= limit:
+            return
+        if limit >= self.MAX_FILE_SIZE:
+            raise ValueError(
+                f"File is {_mb_up(len(file_data))} MB; the largest file allowed is "
+                f"{_mb_down(limit)} MB."
+            )
+        raise ValueError(
+            f"File is {_mb_up(len(file_data))} MB; the largest file this server can "
+            f"store is {_mb_down(limit)} MB. The database server's max_allowed_packet "
+            f"({_packet_label(self.max_allowed_packet)}) is what limits it: set it to "
+            f"{_DOCUMENTED_PACKET} and restart the application to allow "
+            f"{_mb_down(self.MAX_FILE_SIZE)} MB."
+        )
+
+    def _check_statement_size(self, *blobs: bytes) -> None:
+        """Refuse blobs whose INSERT would be larger than the server accepts.
+
+        The server answers an oversize statement by dropping the connection,
+        which reaches the owner as "MySQL server has gone away". This is the
+        exact check; _check_file_size is the estimate the owner is shown.
+        """
+        packet = self.max_allowed_packet
+        if packet is None:
+            return
+        needed = _statement_size(*blobs)
+        if needed > packet:
+            # Reachable at the documented setting only when a PDF could not be
+            # rendered and its renditions are copies of the original; telling
+            # the owner to set what is already set would be no help.
+            remedy = (
+                f"Set it to {_DOCUMENTED_PACKET}" if packet < _DOCUMENTED_PACKET_BYTES
+                else "Raise it"
+            )
+            raise ValueError(
+                f"File cannot be stored: it needs {_mb_up(needed)} MB in one database "
+                f"statement and the database server's max_allowed_packet is "
+                f"{_packet_label(packet)}. {remedy} and restart the application."
+            )
+
     def upload_photo(self, ja_id: str, file_data: bytes, filename: str, content_type: str) -> ItemPhotoAssociation:
         """
         Upload and process a photo for an inventory item
@@ -107,6 +253,7 @@ class PhotoService:
         try:
             # Process the photo
             thumbnail_data, medium_data, original_data = self._process_photo(file_data, content_type)
+            self._check_statement_size(thumbnail_data, medium_data, original_data)
 
             # Create photo record (stores BLOB data once)
             photo = Photo(
@@ -144,6 +291,10 @@ class PhotoService:
             logger.info(f"Photo uploaded for item {ja_id}: {filename} ({len(file_data)} bytes)")
             return association
 
+        except ValueError:
+            # A refusal (_check_statement_size), not a failure.
+            self.session.rollback()
+            raise
         except Exception as e:
             self.session.rollback()
             logger.error(f"Failed to upload photo for {ja_id}: {str(e)}")
@@ -448,8 +599,7 @@ class PhotoService:
         if not file_data:
             raise ValueError("File data is required")
         
-        if len(file_data) > self.MAX_FILE_SIZE:
-            raise ValueError(f"File size {len(file_data)} exceeds maximum {self.MAX_FILE_SIZE} bytes")
+        self._check_file_size(file_data)
         
         if not filename or not filename.strip():
             raise ValueError("Filename is required")
@@ -757,6 +907,7 @@ class PhotoService:
             thumbnail_data, medium_data, original_data = self._process_photo(
                 file_data, content_type
             )
+            self._check_statement_size(thumbnail_data, medium_data, original_data)
 
             photo = Photo(
                 filename=filename,
@@ -791,6 +942,10 @@ class PhotoService:
             )
             return attachment
 
+        except ValueError:
+            # A refusal (_check_statement_size), not a failure.
+            self.session.rollback()
+            raise
         except Exception as e:
             self.session.rollback()
             logger.error(f"Failed to attach {filename} to {owner_name.lower()} {owner_id}: {e}")
@@ -923,10 +1078,7 @@ class PhotoService:
         if not file_data:
             raise ValueError("File data is required")
 
-        if len(file_data) > self.MAX_FILE_SIZE:
-            raise ValueError(
-                f"File size {len(file_data)} exceeds maximum {self.MAX_FILE_SIZE} bytes"
-            )
+        self._check_file_size(file_data)
 
         if not filename or not filename.strip():
             raise ValueError("Filename is required")

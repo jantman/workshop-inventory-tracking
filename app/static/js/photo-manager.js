@@ -49,6 +49,22 @@ const PhotoManager = {
         
         // Merge options with defaults
         const config = Object.assign({}, this.config, options);
+
+        // The server says how large a file it can store (base.html). It is
+        // below 20MB when the database's max_allowed_packet is small.
+        const limitMeta = document.querySelector('meta[name="max-upload-bytes"]');
+        const serverLimit = limitMeta ? parseInt(limitMeta.content, 10) : NaN;
+        if (serverLimit > 0) {
+            config.maxFileSize = serverLimit;
+        }
+        // "20" at the full limit, "14.5" below it; rounded down so the label
+        // never promises more than the server takes.
+        const limitTenths = Math.floor(config.maxFileSize * 10 / (1024 * 1024));
+        config.maxFileSizeLabel = limitTenths % 10 === 0
+            ? String(limitTenths / 10) : (limitTenths / 10).toFixed(1);
+        config.compressionOptions = Object.assign(
+            {}, config.compressionOptions, { maxSizeMB: limitTenths / 10 }
+        );
         
         // Create photo manager instance
         const instance = {
@@ -82,7 +98,7 @@ const PhotoManager = {
                                 <i class="bi bi-cloud-upload display-6 text-primary mb-2"></i>
                                 <div class="fw-semibold mb-1">Drop photos here or click to browse</div>
                                 <small class="text-muted">
-                                    Supports JPEG, PNG, WebP, PDF • Max ${config.maxFiles} files • Up to 20MB each
+                                    Supports JPEG, PNG, WebP, PDF • Max ${config.maxFiles} files • Up to ${config.maxFileSizeLabel}MB each
                                 </small>
                             </div>
                             <input type="file" class="photo-file-input d-none" 
@@ -243,7 +259,7 @@ const PhotoManager = {
                 // Check file size
                 if (file.size > this.config.maxFileSize) {
                     PhotoManager.showToast(
-                        `${file.name}: File too large (max 20MB)`, 'danger'
+                        `${file.name}: File too large (max ${this.config.maxFileSizeLabel}MB)`, 'danger'
                     );
                     return false;
                 }

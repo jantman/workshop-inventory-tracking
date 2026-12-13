@@ -121,8 +121,8 @@ replaces the connection, and `pool_pre_ping` is already on. No change.
 ## R8. Where the limit is shown
 
 - `photo-manager.js` hard-codes 20 MB in its pre-check, its hint and its error.
-  **Decision**: a context processor provides the effective limit; both base templates
-  put it in a `<meta name="max-upload-bytes">`; the script reads it, falling back to
+  **Decision**: a context processor provides the effective limit; `base.html` (which the
+  handheld base extends) puts it in a `<meta name="max-upload-bytes">`; the script reads it, falling back to
   20 MB. At the full limit the rendered text is unchanged, so documentation
   screenshots do not change.
 - `product-attachments.js` has no client-side size check; the server's refusal is

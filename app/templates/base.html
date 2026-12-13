@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <!-- Read by js/csrf.js so fetch() calls can carry the token -->
     <meta name="csrf-token" content="{{ csrf_token() }}">
+    <!-- Read by js/photo-manager.js: the largest file this server can store -->
+    <meta name="max-upload-bytes" content="{{ max_upload_bytes }}">
     <title>{% if title %}{{ title }} - {% endif %}Workshop Inventory Tracking</title>
     <link rel="icon" href="{{ url_for('static', filename='img/logo.svg') }}" type="image/svg+xml">
     <link rel="icon" href="{{ url_for('static', filename='img/favicon.ico') }}" sizes="16x16 32x32 48x48">
