@@ -11,9 +11,10 @@ import logging
 from typing import List, Optional, Dict, Any, Tuple
 from PIL import Image, ImageOps
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy import create_engine, and_
+from sqlalchemy import create_engine, and_, func
 
 from .database import Photo, ItemPhotoAssociation, InventoryItem, Product, ProductAttachment, Purchase
+from .exceptions import ItemNotFoundError, ValidationError
 from .utils.clock import utc_now
 from config import Config
 
@@ -649,19 +650,7 @@ class PhotoService:
                 product -- the same contract upload_product_attachment has,
                 because it is the same method underneath.
         """
-        digest = hashlib.sha256(file_data).hexdigest()
-
-        existing = self.session.query(ProductAttachment).join(
-            Photo, ProductAttachment.photo_id == Photo.id
-        ).filter(
-            ProductAttachment.product_id == product_id,
-            Photo.sha256_hash == digest,
-        ).first()
-        if existing is not None:
-            logger.info(
-                f"Product {product_id} already holds these bytes ({digest[:12]}); "
-                f"not attaching {filename} a second time"
-            )
+        if self._holds_bytes('product_id', product_id, file_data, filename, 'Product'):
             return None
 
         # Delegated rather than reimplemented, so validation, processing, the
@@ -669,6 +658,47 @@ class PhotoService:
         return self.upload_product_attachment(
             product_id, file_data, filename, content_type
         )
+
+    def upload_purchase_attachment_if_new(
+        self, purchase_id: int, file_data: bytes, filename: str, content_type: str
+    ) -> Optional[ProductAttachment]:
+        """Attach unless this purchase already holds these exact bytes (072 FR-003).
+
+        The purchase counterpart of :meth:`upload_product_attachment_if_new`:
+        the same content dedupe, scoped to the purchase.
+
+        Returns:
+            The created ProductAttachment, or None when the content is already
+            on this purchase.
+
+        Raises:
+            ValueError: As :meth:`upload_purchase_attachment`.
+        """
+        if self._holds_bytes('purchase_id', purchase_id, file_data, filename, 'Purchase'):
+            return None
+        return self.upload_purchase_attachment(
+            purchase_id, file_data, filename, content_type
+        )
+
+    def _holds_bytes(
+        self, owner_column: str, owner_id: int, file_data: bytes, filename: str,
+        owner_name: str,
+    ) -> bool:
+        """Whether this owner already has an attachment with these exact bytes."""
+        digest = hashlib.sha256(file_data).hexdigest()
+        existing = self.session.query(ProductAttachment).join(
+            Photo, ProductAttachment.photo_id == Photo.id
+        ).filter(
+            getattr(ProductAttachment, owner_column) == owner_id,
+            Photo.sha256_hash == digest,
+        ).first()
+        if existing is not None:
+            logger.info(
+                f"{owner_name} {owner_id} already holds these bytes ({digest[:12]}); "
+                f"not attaching {filename} a second time"
+            )
+            return True
+        return False
 
     def upload_purchase_attachment(
         self, purchase_id: int, file_data: bytes, filename: str, content_type: str
@@ -707,13 +737,20 @@ class PhotoService:
         if self.session.query(owner_model).filter(owner_model.id == owner_id).first() is None:
             raise ValueError(f"{owner_name} {owner_id} not found")
 
-        existing = self.session.query(ProductAttachment).filter(
+        owned = self.session.query(ProductAttachment).filter(
             getattr(ProductAttachment, owner_column) == owner_id
-        ).count()
+        )
+        existing = owned.count()
         if existing >= self.MAX_ATTACHMENTS_PER_PRODUCT:
             raise ValueError(
                 f"Maximum {self.MAX_ATTACHMENTS_PER_PRODUCT} attachments allowed"
             )
+        # After the highest, not at the count: a deletion leaves a gap, and
+        # the count would then collide with a surviving position (072 FR-008).
+        highest = self.session.query(func.max(ProductAttachment.display_order)).filter(
+            getattr(ProductAttachment, owner_column) == owner_id
+        ).scalar()
+        next_position = 0 if highest is None else highest + 1
 
         try:
             thumbnail_data, medium_data, original_data = self._process_photo(
@@ -740,7 +777,7 @@ class PhotoService:
 
             attachment = ProductAttachment(
                 photo_id=photo.id,
-                display_order=existing,
+                display_order=next_position,
                 **{owner_column: owner_id}
             )
             self.session.add(attachment)
@@ -759,16 +796,87 @@ class PhotoService:
             raise RuntimeError(f"Attachment upload failed: {str(e)}")
 
     def get_product_attachments(self, product_id: int) -> List[ProductAttachment]:
-        """Every attachment on a product, in display order."""
+        """Every attachment on a product, in display order (id breaks ties)."""
         return self.session.query(ProductAttachment).filter(
             ProductAttachment.product_id == product_id
-        ).order_by(ProductAttachment.display_order).all()
+        ).order_by(ProductAttachment.display_order, ProductAttachment.id).all()
 
     def get_purchase_attachments(self, purchase_id: int) -> List[ProductAttachment]:
-        """Every attachment on a purchase, in display order."""
+        """Every attachment on a purchase, in display order (id breaks ties)."""
         return self.session.query(ProductAttachment).filter(
             ProductAttachment.purchase_id == purchase_id
-        ).order_by(ProductAttachment.display_order).all()
+        ).order_by(ProductAttachment.display_order, ProductAttachment.id).all()
+
+    def reorder_attachments(
+        self, owner: str, owner_id: int, attachment_ids: List[Any]
+    ) -> List[ProductAttachment]:
+        """Set the full display order of a product's or a purchase's attachments.
+
+        072 FR-007: the list must name each of the owner's attachments exactly
+        once -- no omissions, no strangers, no repeats -- or nothing changes.
+        Position 0 is the primary attachment.
+
+        Args:
+            owner: ``'product'`` or ``'purchase'``.
+            owner_id: The product's or purchase's id.
+            attachment_ids: Every one of the owner's attachment ids, in the
+                order wanted.
+
+        Returns:
+            The owner's attachments in their new order.
+
+        Raises:
+            ItemNotFoundError: No such product or purchase.
+            ValidationError: An unknown owner kind, or a list that is not
+                exactly the owner's attachments.
+        """
+        owners = {'product': ('product_id', Product, 'Product'),
+                  'purchase': ('purchase_id', Purchase, 'Purchase')}
+        if owner not in owners:
+            raise ValidationError(
+                f"Attachments belong to a product or a purchase, not {owner!r}", field='owner'
+            )
+        owner_column, owner_model, owner_name = owners[owner]
+        if self.session.query(owner_model).filter(owner_model.id == owner_id).first() is None:
+            raise ItemNotFoundError(f"{owner_name} {owner_id} not found", item_id=str(owner_id))
+
+        try:
+            wanted = [int(aid) for aid in attachment_ids]
+        except (TypeError, ValueError):
+            raise ValidationError("Attachment ids must be whole numbers", field='attachment_ids')
+
+        attachments = {
+            attachment.id: attachment for attachment in self.session.query(ProductAttachment)
+            .filter(getattr(ProductAttachment, owner_column) == owner_id)
+        }
+        if len(wanted) != len(set(wanted)):
+            raise ValidationError(
+                "The order names an attachment more than once", field='attachment_ids'
+            )
+        strangers = [aid for aid in wanted if aid not in attachments]
+        if strangers:
+            raise ValidationError(
+                f"Not attachments of {owner_name.lower()} {owner_id}: "
+                f"{', '.join(str(aid) for aid in strangers)}",
+                field='attachment_ids'
+            )
+        missing = sorted(set(attachments) - set(wanted))
+        if missing:
+            raise ValidationError(
+                f"The order leaves out attachment(s) {', '.join(str(aid) for aid in missing)} "
+                f"-- name every one of the {owner_name.lower()}'s attachments",
+                field='attachment_ids'
+            )
+
+        try:
+            for position, aid in enumerate(wanted):
+                attachments[aid].display_order = position
+            self.session.commit()
+        except Exception:
+            self.session.rollback()
+            raise
+        logger.info(f"Reordered {len(wanted)} attachment(s) of {owner_name.lower()} {owner_id}")
+        return [attachments[aid] for aid in wanted]
 
     def delete_attachment(self, attachment_id: int) -> bool:
         """Remove an attachment and the bytes it referenced.
