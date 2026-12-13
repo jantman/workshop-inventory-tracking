@@ -292,8 +292,9 @@
 </div>
 
 <p class="small text-body-secondary mb-0">
-    This page is worked out from the purchases each time you open it — nothing
-    about the order is stored separately, so it cannot fall out of step with them.
+    The lines are worked out from the purchases each time you open this page, so
+    they cannot fall out of step with them.{% if order_details %} Only the order
+    details above are stored with the order itself.{% endif %}
 </p>
 
 {{ bulk_label_modal('orderBulkLabelPrintingModal', 'order-bulk', 'product', 'products') }}

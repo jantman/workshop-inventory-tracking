@@ -350,6 +350,25 @@ class TestPurchases:
         assert purchase['notes'] == 'Corrected'
         assert purchase['quantity'] == 1
 
+    def test_patch_null_clears_and_absent_leaves(self, client, order):
+        purchase_id = order['lines'][0]['purchase_id']
+        client.patch(f'/api/purchases/{purchase_id}', json={'notes': 'Keep me?'})
+
+        response = client.patch(f'/api/purchases/{purchase_id}', json={'notes': None})
+
+        assert response.status_code == 200
+        purchase = response.get_json()['purchase']
+        assert purchase['notes'] is None
+        assert purchase['quantity'] == 1
+
+    def test_record_with_a_listing_url(self, client, products):
+        response = client.post(f'/api/products/{products[0].id}/purchases', json={
+            'vendor': 'Hardware Store', 'listing_url': 'https://example.com/item/1',
+        })
+
+        assert response.status_code == 201
+        assert response.get_json()['purchase']['listing_url'] == 'https://example.com/item/1'
+
     def test_patch_refusal_and_unknown(self, client, order):
         purchase_id = order['lines'][0]['purchase_id']
         assert client.patch(

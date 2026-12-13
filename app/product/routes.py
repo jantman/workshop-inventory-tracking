@@ -3397,7 +3397,7 @@ def api_update_order(vendor: str, order_number: str):
 
 _PURCHASE_CREATE_FIELDS = frozenset({
     'packs', 'pack_size', 'pack_price', 'vendor', 'vendor_item_id', 'listing_title',
-    'order_date', 'received_date', 'quantity', 'unit_price', 'order_reference',
+    'listing_url', 'order_date', 'received_date', 'quantity', 'unit_price', 'order_reference',
     'supplier_order_reference', 'notes', 'order_line_number',
 })
 _PURCHASE_PATCH_FIELDS = frozenset({
@@ -3467,9 +3467,17 @@ def api_get_purchase(purchase_id: int):
 @bp.route('/api/purchases/<int:purchase_id>', methods=['PATCH'])
 @csrf.exempt
 def api_update_purchase(purchase_id: int):
-    """Correct a purchase in place; a null or absent field is left alone (072 US4)."""
+    """Correct a purchase in place (072 US4).
+
+    An absent field is left alone; null or ``""`` clears it, as the MCP
+    ``edit_purchase`` tool does. ``update_purchase`` reads None as "leave it",
+    so a null is passed on as blank.
+    """
     service = _get_catalog_service()
-    body = _json_body(_PURCHASE_PATCH_FIELDS)
+    body = {
+        name: '' if value is None else value
+        for name, value in _json_body(_PURCHASE_PATCH_FIELDS).items()
+    }
     if service.update_purchase(purchase_id, **body) is None:
         raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
     return jsonify({

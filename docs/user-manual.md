@@ -2319,6 +2319,8 @@ the MCP server can also carry order details (total, shipping, tax or duty, fees,
 notes) and bundles. When it has them, the order page shows them above the lines,
 and a Bundle column names each line's bundle.
 
+![An order with order details and a bundle](images/screenshots/user-manual/order_details.png)
+
 ### Receiving several lines, and printing their labels
 
 Every order page, from any vendor, has a checkbox on each line and one in the
@@ -3422,12 +3424,12 @@ shows the details and bundles when an order has them.
 | POST | `/api/purchases/receive` | `{received_date?, lines}` | ReceiveResult |
 
 - **Recording** takes `vendor`, `vendor_item_id`, `listing_title`,
-  `order_date`, `received_date`, `quantity`, `unit_price`, `packs`,
+  `listing_url`, `order_date`, `received_date`, `quantity`, `unit_price`, `packs`,
   `pack_size`, `pack_price`, `order_reference`, `supplier_order_reference`
   (the vendor's order number), `order_line_number` and `notes`. Give
   `quantity` and `unit_price`, or the pack fields and they are worked out.
-- **Editing** takes the same fields except `packs`, plus `listing_url` and
-  `bundle_label`. A field left out or `null` stays as it is; `""` clears it.
+- **Editing** takes the same fields except `packs`, plus `bundle_label`. A
+  field left out stays as it is; `null` or `""` clears it.
   Two purchases on one order cannot share a line number.
 - **Deleting** removes the purchase and its attachments. The product's count
   is left alone.
