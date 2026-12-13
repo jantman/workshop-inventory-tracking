@@ -31,8 +31,8 @@ so it grows about 2.7%; a file of zero bytes doubles.
   the count of those seven byte values, plus a fixed 64 KiB allowance for the SQL
   text and the other columns.
 - **Alternatives considered**: calling `pymysql.converters.escape_bytes` and taking
-  its length. Rejected: it builds a second 20 MB string per blob, and it is not
-  importable meaning in the SQLite unit suite. Seven `bytes.count` calls are cheap
+  its length. Rejected: it builds a second 20 MB string per blob, and it ties the
+  service to the driver in a unit suite that runs on SQLite. Seven `bytes.count` calls are cheap
   and the e2e boundary test (R6) fails if the driver's escaping ever changes.
 
 ## R3. One number or two checks
