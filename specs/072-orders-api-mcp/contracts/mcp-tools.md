@@ -1,0 +1,58 @@
+# MCP tools contract: 072
+
+Conventions are 070's (`app/mcp/tools.py`): input schemas with
+`additionalProperties: false`, `ToolError` refusals carrying the service's message,
+products by `code` or `product_id`, money as decimal strings out and strings or numbers
+in. Shapes are [data-model.md](../data-model.md)'s.
+
+`RO` = `read_only`, `ID` = `idempotent`, `DS` = `destructive`.
+
+## Attachments and photos (`app/mcp/attachment_tools.py`)
+
+| Tool | Marks | Input | Result |
+|---|---|---|---|
+| `add_attachments` | | `product` (code/id) **or** `purchase_id`; `urls?`, `files?: [{filename, content_base64, content_type?}]` (at least one entry) | `{results: [EntryOutcome], attachments}`; refused when nothing stored and something refused |
+| `list_attachments` | RO | `product` or `purchase_id` | `{attachments}` |
+| `delete_attachment` | DS | `attachment_id` | `{deleted: attachment_id}` |
+| `reorder_attachments` | ID | `product` or `purchase_id`; `attachment_ids` (full order, first = primary) | `{attachments}` |
+| `add_item_photos` | | `ja_id`; `urls?`, `files?` | `{results, photos}` |
+| `list_item_photos` | RO | `ja_id` | `{photos}` |
+| `delete_item_photo` | DS | `photo_id` | `{deleted}` |
+| `copy_item_photos` | | `source_ja_id`, `target_ja_ids` | the copy report |
+
+## Orders, purchases, receiving (`app/mcp/order_tools.py`)
+
+| Tool | Marks | Input | Result |
+|---|---|---|---|
+| `record_order` | | `vendor`, `order_number`, `order_date?`, `order_reference?`, `details?`, `lines` | `{order}` |
+| `add_order_lines` | | `vendor`, `order_number`, `lines`, `details?` | `{order}` |
+| `list_orders` | RO | `status?` (`open`/`complete`), `vendor?`, paging | paged `{orders}` |
+| `get_order` | RO | `vendor`, `order_number` | `{order}` |
+| `edit_order` | ID | `vendor`, `order_number`, `new_order_number?`, `order_date?`, `order_reference?`, `details?` | `{order}` |
+| `receive_order` | | `vendor`, `order_number`, `received_date?`, `lines?` (omitted = all outstanding) | ReceiveResult |
+| `receive_purchases` | | `received_date?`, `lines` | ReceiveResult |
+| `list_outstanding_purchases` | RO | `vendor?`, paging | paged `{purchases}` |
+| `list_purchases` | RO | product `code` or `product_id` | `{purchases}` |
+| `record_purchase` | | product, `vendor`, purchase fields, pack fields | `{purchase}` |
+| `edit_purchase` | ID | `purchase_id`, fields (absent = leave, `""`/null = clear) | `{purchase}` |
+| `delete_purchase` | DS | `purchase_id` | `{deleted, attachments_deleted}` |
+
+Line, details and ReceiveLine objects are the REST contract's.
+
+## Products, items, lookups (existing modules)
+
+| Tool | Module | Marks | Input |
+|---|---|---|---|
+| `add_product_identifier` | product_tools | | product, `type`, `value`, `vendor?` |
+| `remove_product_identifier` | product_tools | DS | product, `identifier_id` |
+| `capture_listing` | product_tools | | `url`, `description?`, `unit_price?`, `quantity?`, `order_date?`, `vendor?`, `vendor_item_id?`, `listing_title?`, `manufacturer?`, `manufacturer_part_number?`, `acknowledged_duplicate_of?`, `attach_to?` |
+| `resolve_scan` | product_tools | RO | `scan` |
+| `list_tags` | product_tools | RO | |
+| `rename_tag` | product_tools | ID | `old_name`, `new_name` |
+| `rename_category` | product_tools | ID | `old_path`, `new_path` |
+| `set_item_active` | item_tools | ID | `ja_id`, `active` |
+
+`capture_listing` raises `ToolError` with `details: {assessment}` when the capture needs a
+decision (the JSON route's 409).
+
+`get_product` is unchanged; `list_purchases` is the full history.
