@@ -17,6 +17,7 @@ from sqlalchemy import create_engine, and_, desc, asc, func
 
 from .mariadb_storage import MariaDBStorage
 from .database import InventoryItem
+from .exceptions import StorageError, ValidationError
 from .models import ItemType, ItemShape
 from .utils.clock import utc_now
 from .utils.fit import Fit, RequestedPiece, SkipReason, envelope_for, evaluate, sort_key
@@ -1112,6 +1113,42 @@ class InventoryService:
             if 'session' in locals():
                 session.close()
     
+    def set_item_active(self, ja_id: str, active: bool) -> Optional[InventoryItem]:
+        """Set an item active or inactive (072 R12).
+
+        The write behind ``PATCH /api/inventory/<ja_id>/status`` and the MCP
+        tool, so the two cannot diverge (072 FR-064). It acts on the canonical
+        row -- the active one if there is one, else the most recent inactive
+        one -- through :meth:`update_item`, which is what the route did
+        inline. Activating therefore never creates a second active row:
+        when one is active already, that row is the one written.
+
+        Args:
+            ja_id: The item's JA ID.
+            active: True to activate, False to deactivate.
+
+        Returns:
+            The item's canonical row after the change, or None when no row
+            carries ``ja_id``.
+
+        Raises:
+            ValidationError: ``active`` is not a boolean.
+            StorageError: The update failed.
+        """
+        if not isinstance(active, bool):
+            raise ValidationError('"active" must be a boolean', field='active')
+
+        item = self.get_canonical_item(ja_id)
+        if item is None:
+            return None
+
+        item.active = active
+        if not self.update_item(item):
+            raise StorageError(f'Failed to update item {ja_id}', operation='set_item_active')
+
+        logger.info(f"Item {ja_id} {'activated' if active else 'deactivated'}")
+        return self.get_canonical_item(ja_id)
+
     def deactivate_item(self, ja_id: str) -> bool:
         """Deactivate an item (set active = False) - override to work with database directly"""
         try:
