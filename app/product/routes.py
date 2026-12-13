@@ -54,6 +54,7 @@ from app.utils import internal_id
 from app.utils.batch_move import batch_result, parse_moves
 from app.utils.clock import local_date
 from app.utils.handoff import resolve_product_handoff
+from app.utils.json_ready import json_ready
 
 
 logger = logging.getLogger(__name__)
@@ -3160,3 +3161,259 @@ def api_remove_identifier(product_id, identifier_id):
         )
 
     return '', 204
+
+
+# --- 072: the JSON API for orders, purchases, tags and categories -----------
+#
+# Every route here is CSRF-exempt: it is called by scripts and agents on the
+# LAN, not by a page that holds a token. Refusals are ValidationError and
+# ItemNotFoundError, answered by the central handlers (400 and 404 under /api/).
+
+_MONEY_KEYS = frozenset({'unit_price', 'pack_price', 'total', 'shipping', 'tax', 'fees', 'price'})
+
+
+def _money_as_text(value: Any) -> Any:
+    """``value`` with every JSON number under a money key turned into its text.
+
+    The services take money as Decimal-parseable text and refuse a float, so a
+    JSON ``1.25`` must reach them as ``'1.25'``. Walks dicts and lists, so line,
+    details and bundle prices are all covered.
+    """
+    if isinstance(value, dict):
+        return {
+            key: (str(entry) if key in _MONEY_KEYS and isinstance(entry, (int, float))
+                  and not isinstance(entry, bool) else _money_as_text(entry))
+            for key, entry in value.items()
+        }
+    if isinstance(value, list):
+        return [_money_as_text(entry) for entry in value]
+    return value
+
+
+def _json_body(allowed: Optional[frozenset] = None) -> dict:
+    """The request's JSON object, money as text; unknown keys refused by name.
+
+    Raises:
+        ValidationError: The body is not a JSON object, or carries a key not in
+            ``allowed`` (when given).
+    """
+    body = request.get_json(silent=True)
+    if body is None and not request.get_data():
+        body = {}
+    if not isinstance(body, dict):
+        raise ValidationError('Request body must be a JSON object', field='body')
+    if allowed is not None:
+        unknown = sorted(set(body) - allowed)
+        if unknown:
+            raise ValidationError(f"Unknown field: {unknown[0]}", field=unknown[0])
+    return _money_as_text(body)
+
+
+def _receive_json(result: dict) -> dict:
+    """A ReceiveResult as JSON: its products as their dicts."""
+    result = dict(result)
+    result['products'] = [product.to_dict() for product in result['products']]
+    return json_ready(result)
+
+
+def _order_lines_json(service: CatalogService, purchase_ids: List[int]) -> list:
+    return json_ready(service.get_purchase_lines(purchase_ids))
+
+
+_ORDER_CREATE_FIELDS = frozenset({
+    'vendor', 'order_number', 'order_date', 'order_reference', 'details', 'lines',
+})
+_ORDER_PATCH_FIELDS = frozenset({'order_number', 'order_date', 'order_reference', 'details'})
+
+
+@bp.route('/api/orders', methods=['GET'])
+def api_list_orders():
+    """Orders, most recent first; ``?status=open|complete&vendor=`` (072 US1)."""
+    service = _get_catalog_service()
+    orders = service.list_orders(
+        status=request.args.get('status'), vendor=request.args.get('vendor')
+    )
+    return jsonify({'success': True, 'orders': json_ready(orders)})
+
+
+@bp.route('/api/orders', methods=['POST'])
+@csrf.exempt
+def api_record_order():
+    """Record a whole order in one call: every line is written, or none (072 US1)."""
+    body = _json_body(_ORDER_CREATE_FIELDS)
+    order = _get_catalog_service().record_order(
+        body.get('vendor'),
+        body.get('order_number'),
+        order_date=body.get('order_date'),
+        order_reference=body.get('order_reference'),
+        lines=body.get('lines'),
+        details=body.get('details'),
+    )
+    return jsonify({'success': True, 'order': json_ready(order)}), 201
+
+
+@bp.route('/api/orders/<path:vendor>/<order_number>/lines', methods=['POST'])
+@csrf.exempt
+def api_add_order_lines(vendor: str, order_number: str):
+    """Add lines to an existing order, all or none (072 US1)."""
+    body = _json_body(frozenset({'lines', 'details'}))
+    order = _get_catalog_service().add_order_lines(
+        vendor, order_number, body.get('lines'), details=body.get('details')
+    )
+    return jsonify({'success': True, 'order': json_ready(order)}), 201
+
+
+@bp.route('/api/orders/<path:vendor>/<order_number>/receive', methods=['POST'])
+@csrf.exempt
+def api_receive_order(vendor: str, order_number: str):
+    """Receive an order's lines; no ``lines`` receives every outstanding one (072 US2)."""
+    body = _json_body(frozenset({'received_date', 'lines'}))
+    result = _get_catalog_service().receive_order(
+        vendor, order_number, lines=body.get('lines'), received_date=body.get('received_date')
+    )
+    return jsonify({'success': True, **_receive_json(result)})
+
+
+@bp.route('/api/orders/<path:vendor>/<order_number>', methods=['GET'])
+def api_get_order(vendor: str, order_number: str):
+    """One order with its details and lines; 404 when it has no lines (072 US1)."""
+    order = _get_catalog_service().get_order(vendor, order_number)
+    return jsonify({'success': True, 'order': json_ready(order)})
+
+
+@bp.route('/api/orders/<path:vendor>/<order_number>', methods=['PATCH'])
+@csrf.exempt
+def api_update_order(vendor: str, order_number: str):
+    """Correct an order's number, date, reference and details (072 US1).
+
+    ``update_order`` clears a date or reference it is not given, so the current
+    values are passed through for keys the body leaves out; an explicit null
+    clears.
+    """
+    service = _get_catalog_service()
+    body = _json_body(_ORDER_PATCH_FIELDS)
+    current = service.get_order(vendor, order_number)
+
+    new_number = body['order_number'] if 'order_number' in body else current['order_number']
+    updated = service.update_order(
+        vendor,
+        order_number,
+        new_number,
+        order_date=body['order_date'] if 'order_date' in body else current['order_date'],
+        order_reference=(
+            body['order_reference'] if 'order_reference' in body
+            else current['order_reference']
+        ),
+        details=body.get('details'),
+    )
+    if not updated:
+        raise ItemNotFoundError(f"No {vendor} order {order_number}", item_id=order_number)
+
+    order = service.get_order(vendor, str(new_number).strip())
+    return jsonify({'success': True, 'order': json_ready(order)})
+
+
+_PURCHASE_CREATE_FIELDS = frozenset({
+    'packs', 'pack_size', 'pack_price', 'vendor', 'vendor_item_id', 'listing_title',
+    'order_date', 'received_date', 'quantity', 'unit_price', 'order_reference',
+    'supplier_order_reference', 'notes', 'order_line_number',
+})
+_PURCHASE_PATCH_FIELDS = frozenset({
+    'vendor', 'vendor_item_id', 'listing_title', 'listing_url', 'order_date',
+    'received_date', 'quantity', 'unit_price', 'pack_size', 'pack_price',
+    'order_reference', 'supplier_order_reference', 'order_line_number', 'notes',
+    'bundle_label',
+})
+
+
+@bp.route('/api/products/<int:product_id>/purchases', methods=['GET'])
+def api_list_product_purchases(product_id: int):
+    """A product's purchases, oldest first (072 US4)."""
+    service = _get_catalog_service()
+    _product_or_404(service, product_id)
+    ids = [purchase.id for purchase in service.get_purchase_history(product_id)]
+    return jsonify({'success': True, 'purchases': _order_lines_json(service, ids)})
+
+
+@bp.route('/api/products/<int:product_id>/purchases', methods=['POST'])
+@csrf.exempt
+def api_record_purchase(product_id: int):
+    """Record a purchase, as the product's Record a Purchase form does (072 US4).
+
+    ``order_line_number`` is not something that form sets, so it is applied
+    with ``update_purchase`` -- the one place that validates it -- and the new
+    purchase is removed again if that refuses, so a refusal writes nothing.
+    """
+    service = _get_catalog_service()
+    _product_or_404(service, product_id)
+    body = _json_body(_PURCHASE_CREATE_FIELDS)
+    line_number = body.pop('order_line_number', None)
+    body.setdefault('vendor', '')
+
+    purchase = service.record_purchase_with_pack(product_id, **body)
+    if line_number is not None:
+        try:
+            service.update_purchase(purchase.id, order_line_number=line_number)
+        except ValidationError:
+            service.delete_purchase(purchase.id)
+            raise
+
+    return jsonify({
+        'success': True, 'purchase': _order_lines_json(service, [purchase.id])[0],
+    }), 201
+
+
+@bp.route('/api/purchases/outstanding', methods=['GET'])
+def api_outstanding_purchases():
+    """Every outstanding purchase, in the Outstanding Products order (072 US4)."""
+    service = _get_catalog_service()
+    ids = [purchase.id for purchase in service.find_outstanding_purchases()]
+    return jsonify({'success': True, 'purchases': _order_lines_json(service, ids)})
+
+
+@bp.route('/api/purchases/receive', methods=['POST'])
+@csrf.exempt
+def api_receive_purchases():
+    """Receive purchases by id, from any orders, all or none (072 US2)."""
+    body = _json_body(frozenset({'received_date', 'lines'}))
+    result = _get_catalog_service().receive_purchase_lines(
+        body.get('lines'), received_date=body.get('received_date')
+    )
+    return jsonify({'success': True, **_receive_json(result)})
+
+
+@bp.route('/api/purchases/<int:purchase_id>', methods=['GET'])
+def api_get_purchase(purchase_id: int):
+    """One purchase as an order line (072 US4)."""
+    lines = _order_lines_json(_get_catalog_service(), [purchase_id])
+    if not lines:
+        raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
+    return jsonify({'success': True, 'purchase': lines[0]})
+
+
+@bp.route('/api/purchases/<int:purchase_id>', methods=['PATCH'])
+@csrf.exempt
+def api_update_purchase(purchase_id: int):
+    """Correct a purchase in place; a null or absent field is left alone (072 US4)."""
+    service = _get_catalog_service()
+    body = _json_body(_PURCHASE_PATCH_FIELDS)
+    if service.update_purchase(purchase_id, **body) is None:
+        raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
+    return jsonify({
+        'success': True, 'purchase': _order_lines_json(service, [purchase_id])[0],
+    })
+
+
+@bp.route('/api/purchases/<int:purchase_id>', methods=['DELETE'])
+@csrf.exempt
+def api_delete_purchase(purchase_id: int):
+    """Delete a purchase and its attachments (072 US4)."""
+    deletion = _get_catalog_service().delete_purchase(purchase_id)
+    if deletion is None:
+        raise ItemNotFoundError(f"Purchase {purchase_id} not found", item_id=str(purchase_id))
+    return jsonify({
+        'success': True,
+        'attachments_deleted': deletion.attachments_deleted,
+        'product_id': deletion.product_id,
+    })
+
