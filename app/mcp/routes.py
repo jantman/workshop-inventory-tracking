@@ -21,7 +21,9 @@ from app.mcp.tools import TOOLS, ToolError, check_arguments, get_tool
 
 # Imported for their side effect: each module registers its tools, in the
 # order tools/list presents them.
-from app.mcp import item_tools, product_tools, lookup_tools  # noqa: E402,F401
+from app.mcp import (  # noqa: E402,F401
+    item_tools, product_tools, order_tools, lookup_tools,
+)
 
 SUPPORTED_PROTOCOL_VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26')
 LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0]
@@ -39,7 +41,11 @@ INSTRUCTIONS = (
     "\"1 1/4\" or \"0.375\" (or numbers). Writes apply the same validation as the web "
     "pages; a refused write changes nothing and the tool result says why. Use the "
     "list_* tools to find valid materials, types, shapes, locations, categories and "
-    "label types."
+    "label types. Orders are addressed by vendor and order number: record_order records "
+    "a whole order (lines, totals, bundles) at once, receive_order receives it with "
+    "per-line counts and locations, and money is a decimal string out and a string or "
+    "number in. Files go on products, purchases and items with add_attachments and "
+    "add_item_photos, from URLs or base64 content."
 )
 
 PARSE_ERROR = -32700
