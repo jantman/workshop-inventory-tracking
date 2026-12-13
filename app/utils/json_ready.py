@@ -28,3 +28,22 @@ def json_ready(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [json_ready(entry) for entry in value]
     return value
+
+
+def attachment_json(attachment: Any) -> dict:
+    """A product or purchase attachment as the API and MCP describe it (072).
+
+    Needs ``attachment.photo`` loadable, so call it while the PhotoService
+    session that produced the row is still open.
+    """
+    photo = attachment.photo
+    return {
+        'attachment_id': attachment.id,
+        'photo_id': attachment.photo_id,
+        'filename': photo.filename if photo else None,
+        'content_type': photo.content_type if photo else None,
+        'size': photo.file_size if photo else None,
+        'display_order': attachment.display_order,
+        'url': f'/api/photos/{attachment.photo_id}',
+        'download_url': f'/api/photos/{attachment.photo_id}/download',
+    }
