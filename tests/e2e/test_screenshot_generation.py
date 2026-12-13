@@ -1152,6 +1152,53 @@ class TestDocumentationScreenshots:
 
     @pytest.mark.screenshot
     @pytest.mark.e2e
+    def test_screenshot_order_details(self, page, live_server):
+        """Generate the order page with order-level data and a bundle (feature 072)"""
+        from datetime import datetime, timedelta
+        from app.catalog_service import CatalogService
+
+        service = CatalogService(live_server.storage)
+        products = [
+            service.create_product(description=description) for description in (
+                'M3 x 8mm socket head cap screws, A2 stainless',
+                'M3 hex nuts, A2 stainless',
+                'Brass heat-set inserts, M3 x 5mm',
+            )
+        ]
+        service.record_order(
+            'Bolt Depot', 'BD-48213',
+            order_date=datetime.now() - timedelta(days=5),
+            lines=[
+                {'product': products[0].id, 'quantity': 100, 'unit_price': Decimal('0.06'),
+                 'bundle_label': 'M3 starter kit'},
+                {'product': products[1].id, 'quantity': 100, 'unit_price': Decimal('0.03'),
+                 'bundle_label': 'M3 starter kit'},
+                {'product': products[2].id, 'quantity': 50, 'unit_price': Decimal('0.14')},
+            ],
+            details={
+                'total': Decimal('24.35'), 'shipping': Decimal('6.95'),
+                'tax': Decimal('1.40'), 'fees': Decimal('0.00'),
+                'notes': 'Kit priced as one line on the invoice',
+                'bundles': [{'label': 'M3 starter kit', 'price': Decimal('9.00')}],
+            },
+        )
+
+        page.goto(f"{live_server.url}/products/orders/Bolt Depot/BD-48213")
+        expect(page.locator("#order-details")).to_be_visible()
+        expect(page.locator("#order-lines td.line-bundle")).to_have_count(3)
+
+        self.screenshot.capture_viewport(
+            "user-manual/order_details.png",
+            viewport_size=(1920, 1080),
+            wait_for_selector="#order-lines",
+            hide_selectors=[".toast-container"],
+            full_page=True
+        )
+
+        print("✓ Generated screenshot: user-manual/order_details.png")
+
+    @pytest.mark.screenshot
+    @pytest.mark.e2e
     def test_screenshot_outstanding_products(self, page, live_server):
         """Generate the Outstanding Products screenshot (feature 062)"""
         from datetime import datetime, timedelta
