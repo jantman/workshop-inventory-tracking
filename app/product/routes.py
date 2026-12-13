@@ -898,12 +898,10 @@ def api_capture():
     ``product_capture`` forwards, and answering 409 with the assessment when the
     capture would otherwise have guessed.
 
-    **This is the only CSRF exemption the product catalog adds**, and the only
-    one it needs. (It is not the only one in the application: app/main/routes.py
-    carries fourteen pre-existing ones, which this feature neither added nor
-    audited. The planning documents assert this would be the sole exemption in
-    the app; that was mistaken about the existing code, and the claim is recorded
-    accurately here instead.)
+    **CSRF-exempt.** It was the catalog's first exemption; since feature 072
+    every JSON write route here is exempt too, so a script or an agent on the
+    LAN can call the API without first scraping a token from a page. The HTML
+    form routes keep CSRF protection.
 
     The extension composes its submission outside this application, so a CSRF
     token cannot travel with it. The exemption is proportionate under the
@@ -2693,6 +2691,7 @@ def api_search_products():
 
 
 @bp.route('/api/scan', methods=['POST'])
+@csrf.exempt
 def api_scan():
     """Resolve a scan to a product, an offer to create one, a search, or an
     inventory item when the scan is a JA ID.
@@ -3107,6 +3106,7 @@ def api_reorder_purchase_attachments(purchase_id: int):
 
 
 @bp.route('/api/attachments/<int:attachment_id>', methods=['DELETE'])
+@csrf.exempt
 def api_delete_attachment(attachment_id):
     """Remove an attachment, and its bytes if nothing else references them."""
     from app.photo_service import PhotoService
@@ -3200,6 +3200,7 @@ def _upload_attachments(owner: str, owner_id: int):
 
 
 @bp.route('/api/products/<int:product_id>/identifiers', methods=['POST'])
+@csrf.exempt
 def api_add_identifier(product_id):
     """Attach a coded name to a product (FR-007, FR-010)."""
     service = _get_catalog_service()
@@ -3228,6 +3229,7 @@ def api_add_identifier(product_id):
 
 
 @bp.route('/api/products/<int:product_id>/identifiers/<int:identifier_id>', methods=['DELETE'])
+@csrf.exempt
 def api_remove_identifier(product_id, identifier_id):
     """Detach a coded name. The product itself survives losing every name."""
     service = _get_catalog_service()
@@ -3495,3 +3497,34 @@ def api_delete_purchase(purchase_id: int):
         'product_id': deletion.product_id,
     })
 
+
+@bp.route('/api/tags/counts', methods=['GET'])
+def api_tag_counts():
+    """Every tag with how many products carry it (072 US6)."""
+    tags = _get_catalog_service().tag_list_with_counts()
+    return jsonify({
+        'success': True,
+        'tags': [{'name': tag['name'], 'count': tag['count']} for tag in tags],
+    })
+
+
+@bp.route('/api/tags/rename', methods=['POST'])
+@csrf.exempt
+def api_rename_tag():
+    """Rename a tag, merging into the target when it exists (072 US6)."""
+    body = _json_body(frozenset({'old_name', 'new_name'}))
+    report = _get_catalog_service().rename_tag(
+        body.get('old_name', ''), body.get('new_name', '')
+    )
+    return jsonify({'success': True, **json_ready(report)})
+
+
+@bp.route('/api/categories/rename', methods=['POST'])
+@csrf.exempt
+def api_rename_category():
+    """Rename a category with its sub-categories (072 US6)."""
+    body = _json_body(frozenset({'old_path', 'new_path'}))
+    report = _get_catalog_service().rename_category(
+        body.get('old_path', ''), body.get('new_path', '')
+    )
+    return jsonify({'success': True, **json_ready(report)})

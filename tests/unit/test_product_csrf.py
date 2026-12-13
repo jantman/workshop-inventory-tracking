@@ -64,9 +64,6 @@ def header(token):
 class TestProtectionIsActuallyOn:
     """If these start passing without a token, the config stopped protecting"""
 
-    def test_scan_without_a_token_is_rejected(self, csrf_client):
-        assert csrf_client.post('/api/scan', json={'scan': 'x'}).status_code == 400
-
     def test_quantity_without_a_token_is_rejected(self, csrf_client, product):
         response = csrf_client.patch(
             f'/api/products/{product.id}/quantity', json={'quantity': 1}
@@ -195,13 +192,18 @@ class TestTheCaptureExemption:
         })
         assert response.status_code == 201
 
-    def test_and_it_is_the_only_exemption_this_feature_adds(self):
-        """A new exemption should be a deliberate act, not a drift"""
+    def test_exemptions_are_a_deliberate_set(self):
+        """A new exemption should be a deliberate act, not a drift.
+
+        Capture was the first; 072 exempted every JSON write route so scripts
+        and agents can call them (tests/unit/test_api_csrf_072.py proves each).
+        Change this number only alongside that test.
+        """
         import re
         from pathlib import Path
 
         source = Path('app/product/routes.py').read_text()
-        assert len(re.findall(r'^@csrf\.exempt', source, re.M)) == 1
+        assert len(re.findall(r'^@csrf\.exempt', source, re.M)) == 19
 
 
 class TestPagesCarryTheToken:
