@@ -1112,10 +1112,11 @@ For each product:
    in lower case is fine.
 2. **Scan the location.** A product's location is any text -- `WoodshopShelf`,
    `eShop Shelf3`, or an item location such as `M1-A`.
-3. **Scan a sub-location** (optional), e.g. `Drawer 3`. Text scanned
-   straight after a location is taken as its sub-location (an item-style
-   location such as `M2` is refused there as two locations in a row), so to fix
-   a wrong location, remove the row from the queue and scan the product again.
+3. **Scan a sub-location** (optional), e.g. `Drawer 3` or `M8`. Anything
+   scanned straight after a location, other than a product or item label, is
+   taken as its sub-location, even text that looks like an item location. So
+   to fix a wrong location, remove the row from the queue and scan the product
+   again.
 4. Scan the next product's label, or `>>DONE<<` when you have finished.
 
 Then **Validate & Preview** and **Execute Moves**, exactly as for items.
