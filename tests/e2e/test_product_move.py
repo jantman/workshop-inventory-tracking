@@ -92,7 +92,8 @@ def test_shelve_two_products_scan_validate_execute(page, live_server):
 
 @pytest.mark.e2e
 def test_out_of_order_scans_are_refused(page, live_server):
-    """US2 scenarios 1, 3 and 5: nothing queued that was not intended."""
+    """US2 scenarios 1 and 5: nothing queued that was not intended. (Scenario
+    3, two locations in a row, no longer applies to products: issue #235.)"""
     product = _seed(live_server, description="M3 nuts")
     _open(page, live_server)
 
@@ -102,9 +103,6 @@ def test_out_of_order_scans_are_refused(page, live_server):
 
     scan_on_move_page(page, product.internal_code)
     scan_on_move_page(page, "M1-A")
-    # Two locations in a row.
-    scan_on_move_page(page, "M2-B")
-    expect(_alerts(page).last).to_contain_text("two locations in a row")
     scan_on_move_page(page, ">>DONE<<")
     expect(page.locator("#queue-count")).to_have_text("1 item")
 
@@ -462,3 +460,45 @@ def test_free_text_is_still_refused_where_no_location_is_expected(page, live_ser
     expect(_alerts(page).last).to_contain_text(
         "1 product is waiting for a destination, and a Product Code is not one. "
         "Please scan the location they are going to.")
+
+
+@pytest.mark.e2e
+def test_item_shaped_text_after_a_location_is_the_sub_location(page, live_server):
+    """Issue #235: metric fastener bins (M8) and anything else that looks like
+    an item location are a product's sub-location when scanned straight after
+    its location, not "two locations in a row"."""
+    first = _seed(live_server, description="M8 hex nuts")
+    second = _seed(live_server, description="Thread inserts")
+    third = _seed(live_server, description="Misc hardware")
+    _open(page, live_server)
+
+    scan_on_move_page(page, first.internal_code)
+    scan_on_move_page(page, "FastenerBins")
+    scan_on_move_page(page, "M8")
+    scan_on_move_page(page, second.internal_code)
+    scan_on_move_page(page, "FastenerBins")
+    scan_on_move_page(page, "T-3")
+    scan_on_move_page(page, third.internal_code)
+    scan_on_move_page(page, "M1-A")
+    scan_on_move_page(page, "Other")
+    scan_on_move_page(page, ">>DONE<<")
+
+    expect(page.locator("#queue-count")).to_have_text("3 items")
+    expect(_alerts(page)).to_have_count(0)
+    for product, location, sub_location in (
+            (first, "FastenerBins", "M8"),
+            (second, "FastenerBins", "T-3"),
+            (third, "M1-A", "Other")):
+        row = _row(page, product.internal_code)
+        expect(row.locator("td").nth(3)).to_have_text(location)
+        expect(row.locator("td").nth(4)).to_have_text(sub_location)
+
+    page.locator("#validate-btn").click()
+    expect(page.locator("#execute-moves-btn")).to_be_enabled()
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.locator("#execute-moves-btn").click()
+    wait_for_move_executed(page)
+
+    page.goto(f"{live_server.url}/products/{first.id}")
+    expect(page.locator("#product-location")).to_have_text("FastenerBins")
+    expect(page.locator("#product-sub-location")).to_have_text("M8")

@@ -33,12 +33,14 @@ class ProductMoveManager extends MoveManager {
      * A product's location is free text (`WoodshopShelf`, `eShop Shelf3`), not
      * the item convention, so its shape cannot say whether it is a location.
      * Where the page is waiting for one -- after a code, for a preselected
-     * group, or for a scanned group -- whatever arrives is it. Everywhere else the item rule still
-     * applies: free text after a location is the sub-location, and an
-     * item-shaped location there is still "two locations in a row".
+     * group, or for a scanned group -- whatever arrives is it. Straight after
+     * a location, whatever arrives is the sub-location: metric fastener bins
+     * (`M8`) look like item locations, so the item rule cannot be applied
+     * there (issue #235). In the remaining state, `id`, the item rule still
+     * picks the wording of the refusal.
      *
      * classifyInput() tests the subject and foreign IDs first, so neither can
-     * be taken for a location here.
+     * be taken for a location or a sub-location here.
      */
     isLocation(value) {
         if (!value) {
@@ -48,6 +50,9 @@ class ProductMoveManager extends MoveManager {
                 this.currentExpectedInput === 'bulk_location' ||
                 this.currentExpectedInput === 'group_location') {
             return true;
+        }
+        if (this.currentExpectedInput === 'id_or_sub_location') {
+            return false;
         }
         return super.isLocation(value);
     }

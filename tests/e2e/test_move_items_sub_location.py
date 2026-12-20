@@ -413,3 +413,25 @@ class TestMoveItemsSubLocation:
         queue_table = page.locator('#queue-items')
         expect(queue_table.locator('td').nth(3)).to_contain_text('Other')
         expect(queue_table.locator('td').nth(4)).to_contain_text('Special Storage Area')
+
+    def test_two_locations_in_a_row_is_still_refused(self, page, live_server):
+        """Issue #235 changed the product Move page only: on Move Items an
+        item-shaped location straight after a location is still a mistake."""
+        live_server.add_test_data([{
+            "ja_id": "JA000203", "item_type": "Bar", "shape": "Round",
+            "material": "Steel", "width": "1", "length": "12",
+            "location": "M1-A", "active": True,
+        }])
+        page.goto(f'{live_server.url}/inventory/move')
+        expect(page.locator('#scanner-status')).to_have_text('Ready')
+
+        scan_on_move_page(page, 'JA000203')
+        scan_on_move_page(page, 'M2-B')
+        scan_on_move_page(page, 'M3')
+        expect(page.locator('#form-alerts .alert').last).to_contain_text(
+            'two locations in a row')
+        scan_on_move_page(page, '>>DONE<<')
+
+        row = page.locator('#queue-items tr').filter(has_text='JA000203')
+        expect(row.locator('td').nth(3)).to_have_text('M2-B')
+        expect(row.locator('td').nth(4)).not_to_contain_text('M3')
