@@ -502,3 +502,25 @@ def test_item_shaped_text_after_a_location_is_the_sub_location(page, live_server
     page.goto(f"{live_server.url}/products/{first.id}")
     expect(page.locator("#product-location")).to_have_text("FastenerBins")
     expect(page.locator("#product-sub-location")).to_have_text("M8")
+
+
+@pytest.mark.e2e
+def test_an_item_shaped_sub_location_applies_to_a_group(page, live_server):
+    """Issue #235, group path: after a group's location, M8 is the
+    sub-location for all of them."""
+    one = _seed(live_server, description="M8 washers")
+    two = _seed(live_server, description="M8 lock washers")
+    page.goto(f"{live_server.url}/products/move?code={one.internal_code},{two.internal_code}")
+    expect(page.locator("#pending-moves tbody tr")).to_have_count(2)
+    expect(page.locator("#scanner-status")).to_have_text("Waiting for Destination")
+
+    scan_on_move_page(page, "FastenerBins")
+    expect(page.locator("#queue-count")).to_have_text("2 items")
+    scan_on_move_page(page, "M8")
+    scan_on_move_page(page, ">>DONE<<")
+
+    for product in (one, two):
+        row = _row(page, product.internal_code)
+        expect(row.locator("td").nth(3)).to_have_text("FastenerBins")
+        expect(row.locator("td").nth(4)).to_have_text("M8")
+    expect(_alerts(page)).to_have_count(0)
