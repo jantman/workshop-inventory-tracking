@@ -179,13 +179,15 @@ containing `credentials.json` and `token.json` read-write, owned by uid 1000.
 
 ```bash
 docker pull ghcr.io/jantman/workshop-inventory-tracking:<new-version>
+docker stop workshop-inventory && docker rm workshop-inventory
 docker run --rm --env-file inventory.env \
   ghcr.io/jantman/workshop-inventory-tracking:<new-version> python manage.py db upgrade
-docker stop workshop-inventory && docker rm workshop-inventory
 # then re-run the `docker run` from step 4 with the new tag
 ```
 
-Take a database backup before running migrations for a new release.
+Take a database backup before running migrations for a new release, and keep the
+application stopped while they run: a migration can rebuild whole tables, photos
+included, and a request made meanwhile waits or fails.
 
 ## Installation Process
 
@@ -848,7 +850,7 @@ sudo journalctl -u workshop-inventory -f
 ```bash
 # Application health endpoint -- also reports the running version
 curl http://localhost:5000/health
-# {"service":"workshop-inventory-tracking","status":"healthy","version":"2.11.1-6d15bde"}
+# {"service":"workshop-inventory-tracking","status":"healthy","version":"2.11.2-6d15bde"}
 ```
 
 ## Versioning and Releases
@@ -867,9 +869,9 @@ same string:
 
 | Shown | What is running |
 |---|---|
-| `2.11.1` | a release image, or a working copy checked out at the `v2.11.1` tag |
-| `2.11.1-6d15bde` | commit `6d15bde` -- a CI image, or a working copy at that commit |
-| `2.11.1-6d15bde-dirty` | commit `6d15bde` in a working copy with edited tracked files |
+| `2.11.2` | a release image, or a working copy checked out at the `v2.11.2` tag |
+| `2.11.2-6d15bde` | commit `6d15bde` -- a CI image, or a working copy at that commit |
+| `2.11.2-6d15bde-dirty` | commit `6d15bde` in a working copy with edited tracked files |
 
 The suffix is a git short SHA, so it can be pasted straight into
 `git show <sha>` to see exactly what is deployed.
