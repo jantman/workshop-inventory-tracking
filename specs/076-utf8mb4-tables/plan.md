@@ -5,8 +5,8 @@
 ## Summary
 
 One Alembic revision, `b1a0c0d10014`: `ALTER DATABASE` for the default, then
-`ALTER TABLE ... CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` for each base
-table whose collation is not already `utf8mb4_*`. The table list comes from
+`ALTER TABLE ... CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci` for each
+base table not already on that collation. The table list comes from
 `information_schema`, so no table can be forgotten. Rows of a unique key that would become
 equal are looked for first, because MariaDB's own refusal does not name them.
 
@@ -26,4 +26,4 @@ previous revision, shows the emoji refused, upgrades to head and shows it stored
 
 ## Release
 
-Version 2.11.1 → 2.11.2 in the same places as feature 075.
+Version 2.11.1 → 2.12.0 in the same places as feature 075.

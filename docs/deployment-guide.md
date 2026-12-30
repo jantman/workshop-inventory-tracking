@@ -189,6 +189,15 @@ Take a database backup before running migrations for a new release, and keep the
 application stopped while they run: a migration can rebuild whole tables, photos
 included, and a request made meanwhile waits or fails.
 
+If something other than this guide manages the database (Puppet, Ansible), have it
+declare the character set `utf8mb4` and collation `utf8mb4_uca1400_ai_ci`. Tables
+created by later migrations take the database's default. The collation needs MariaDB
+10.10 or newer.
+
+If `db upgrade` refuses because two values would become the same, it names the rows.
+Start the previous version again, rename or delete one of each, stop it, and retry.
+A material can only be changed with SQL, by the id in the message.
+
 ## Installation Process
 
 The steps below are for running directly on a host instead of in Docker.
@@ -370,7 +379,7 @@ Verify configuration settings:
 
 2. **Create Database and User**:
    ```sql
-   CREATE DATABASE workshop_inventory CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE DATABASE workshop_inventory CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci;
    CREATE USER 'inventory_user'@'localhost' IDENTIFIED BY 'your_secure_password';
    GRANT ALL PRIVILEGES ON workshop_inventory.* TO 'inventory_user'@'localhost';
    FLUSH PRIVILEGES;
@@ -437,7 +446,8 @@ python manage.py db current
 # View migration history
 python manage.py db history
 
-# Upgrade to latest version (run after app updates)
+# Upgrade to latest version (run after app updates).
+# Back up the database and stop the application first; see "Upgrading" above.
 python manage.py db upgrade
 
 # Downgrade to specific revision (if needed)
@@ -850,7 +860,7 @@ sudo journalctl -u workshop-inventory -f
 ```bash
 # Application health endpoint -- also reports the running version
 curl http://localhost:5000/health
-# {"service":"workshop-inventory-tracking","status":"healthy","version":"2.11.2-6d15bde"}
+# {"service":"workshop-inventory-tracking","status":"healthy","version":"2.12.0-6d15bde"}
 ```
 
 ## Versioning and Releases
@@ -869,9 +879,9 @@ same string:
 
 | Shown | What is running |
 |---|---|
-| `2.11.2` | a release image, or a working copy checked out at the `v2.11.2` tag |
-| `2.11.2-6d15bde` | commit `6d15bde` -- a CI image, or a working copy at that commit |
-| `2.11.2-6d15bde-dirty` | commit `6d15bde` in a working copy with edited tracked files |
+| `2.12.0` | a release image, or a working copy checked out at the `v2.12.0` tag |
+| `2.12.0-6d15bde` | commit `6d15bde` -- a CI image, or a working copy at that commit |
+| `2.12.0-6d15bde-dirty` | commit `6d15bde` in a working copy with edited tracked files |
 
 The suffix is a git short SHA, so it can be pasted straight into
 `git show <sha>` to see exactly what is deployed.

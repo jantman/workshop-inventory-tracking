@@ -9,17 +9,20 @@ default. Where that was ``utf8mb3``, no text column could hold a character
 outside the Basic Multilingual Plane, and capturing a listing with an emoji in
 its text was refused with "Incorrect string value".
 
-The database default is changed as well as the tables, so that a table created
-by a later revision is utf8mb4 too.
+Everything ends on ``utf8mb4_uca1400_ai_ci``: the database default, so that a
+table created by a later revision matches, and every table, because MariaDB
+refuses to compare text across two collations. It is MariaDB's own utf8mb4
+default. ``utf8mb4_unicode_ci`` would store emoji too, but treats any two of
+them as equal, so a tag renamed to one emoji could be merged into another.
 
-A table that is already utf8mb4 is left alone. That spares a correctly created
-database a rebuild of ``photos``, and since MariaDB commits each ALTER as it
-goes, it lets a run that stopped part-way be repeated.
+A table already on that collation is left alone. That spares it a rebuild, and
+since MariaDB commits each ALTER as it goes, it lets a run that stopped
+part-way be repeated.
 
-``utf8mb4_unicode_ci`` treats some spellings as equal that
-``utf8mb3_general_ci`` does not ("strasse" and "straße"). Where two rows of a
-unique key now match, MariaDB refuses the table without saying which they are,
-so they are looked for first and named, before anything is changed.
+The collation treats some spellings as equal that ``utf8mb3_general_ci`` does
+not ("strasse" and "straße"). Where two rows of a unique key now match, MariaDB
+refuses the table without saying which they are, so they are looked for first
+and named, before any table is converted.
 
 ``CONVERT TO`` widens TEXT columns one step, so no value can stop fitting.
 
@@ -37,7 +40,8 @@ down_revision: Union[str, None] = 'b1a0c0d10013'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
-CHARSET = 'CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
+COLLATION = 'utf8mb4_uca1400_ai_ci'
+CHARSET = f'CHARACTER SET utf8mb4 COLLATE {COLLATION}'
 
 # Every unique key with free text in it, as (table, other columns, text columns).
 UNIQUE_TEXT = (
@@ -49,12 +53,14 @@ UNIQUE_TEXT = (
 )
 
 
-def _colliding_rows(bind: sa.engine.Connection) -> list[str]:
+def _colliding_rows(bind: sa.engine.Connection, tables: Sequence[str]) -> list[str]:
     """Rows of a unique key that differ now and would not after the conversion."""
     found = []
     for table, others, texts in UNIQUE_TEXT:
+        if table not in tables:
+            continue
         keys = list(others) + [
-            f"CONVERT({name} USING utf8mb4) COLLATE utf8mb4_unicode_ci" for name in texts
+            f"CONVERT({name} USING utf8mb4) COLLATE {COLLATION}" for name in texts
         ]
         shown = ", ', ', ".join(texts)
         found += [
@@ -68,23 +74,23 @@ def _colliding_rows(bind: sa.engine.Connection) -> list[str]:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    collisions = _colliding_rows(bind)
+    tables = bind.execute(sa.text(
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' "
+        "AND table_collation <> :collation ORDER BY table_name"
+    ), {'collation': COLLATION}).scalars().all()
+
+    collisions = _colliding_rows(bind, tables)
     if collisions:
         raise RuntimeError(
-            "Cannot convert to utf8mb4_unicode_ci, which treats these values as the "
-            "same: " + "; ".join(collisions) + ". Nothing was changed. Rename or "
-            "merge one of each, then run the upgrade again."
+            f"Cannot convert to {COLLATION}, which treats these values as the "
+            "same: " + "; ".join(collisions) + ". No table was converted. Rename "
+            "or merge one of each, then run the upgrade again."
         )
 
     database = bind.execute(sa.text("SELECT DATABASE()")).scalar()
     op.execute(f"ALTER DATABASE `{database}` {CHARSET}")
 
-    tables = bind.execute(sa.text(
-        "SELECT table_name FROM information_schema.tables "
-        "WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' "
-        "AND table_collation NOT LIKE 'utf8mb4%' "
-        "ORDER BY table_name"
-    )).scalars().all()
     for table in tables:
         op.execute(f"ALTER TABLE `{table}` CONVERT TO {CHARSET}")
 

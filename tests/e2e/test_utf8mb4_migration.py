@@ -22,6 +22,7 @@ from config import TestConfig
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATABASE = 'utf8mb3_migration_test'
 BEFORE = 'b1a0c0d10013'
+COLLATION = 'utf8mb4_uca1400_ai_ci'
 EMOJI = '🎯 STOP RUNS BEFORE THEY RUIN THE REPAIR'
 ACCENTED = 'Würth Zyklop ½″ – naïve'
 
@@ -109,9 +110,23 @@ def test_the_upgrade_lets_a_utf8mb3_database_store_emoji(utf8mb3_url: URL) -> No
         assert stored == {kept.id: ACCENTED, glue.id: EMOJI}
         assert descriptions == {kept.id: ACCENTED, glue.id: 'Glue 🧰'}
         assert left_behind == []
-        assert default == 'utf8mb4_unicode_ci'
+        assert default == COLLATION
     finally:
         engine.dispose()
+
+
+def _collations(engine: sa.Engine) -> tuple[str, set[str]]:
+    """The database's default collation, and every table's."""
+    with engine.connect() as conn:
+        default = conn.execute(sa.text(
+            'SELECT default_collation_name FROM information_schema.schemata '
+            'WHERE schema_name = :db'
+        ), {'db': DATABASE}).scalar()
+        tables = conn.execute(sa.text(
+            'SELECT DISTINCT table_collation FROM information_schema.tables '
+            'WHERE table_schema = :db'
+        ), {'db': DATABASE}).scalars().all()
+    return default, set(tables)
 
 
 @pytest.mark.e2e
@@ -121,19 +136,47 @@ def test_the_upgrade_names_values_that_would_become_duplicates(utf8mb3_url: URL)
     try:
         with engine.begin() as conn:
             conn.execute(sa.text("INSERT INTO tags (name) VALUES ('strasse'), ('straße')"))
+            conn.execute(sa.text(
+                'INSERT INTO order_details (vendor, order_number, date_added, last_modified) '
+                "VALUES ('Preßwerk', '1', NOW(), NOW()), ('Presswerk', '1', NOW(), NOW()), "
+                "('Presswerk', '2', NOW(), NOW())"
+            ))
 
         refused = _alembic(utf8mb3_url, 'head')
 
         assert refused.returncode != 0
         assert 'tags: id 1 (strasse) and id 2 (straße)' in refused.stderr
-        with engine.begin() as conn:
-            converted = conn.execute(sa.text(
-                'SELECT COUNT(*) FROM information_schema.tables '
-                "WHERE table_schema = :db AND table_collation LIKE 'utf8mb4%'"
-            ), {'db': DATABASE}).scalar()
-            assert converted == 0
-            conn.execute(sa.text("DELETE FROM tags WHERE name = 'straße'"))
+        assert 'order_details: id 1 (Preßwerk, 1) and id 2 (Presswerk, 1)' in refused.stderr
+        assert _collations(engine) == ('utf8mb3_general_ci', {'utf8mb3_general_ci'})
 
+        with engine.begin() as conn:
+            conn.execute(sa.text("DELETE FROM tags WHERE id = 2"))
+            conn.execute(sa.text("DELETE FROM order_details WHERE id = 1"))
         _migrate(utf8mb3_url, 'head')
+        assert _collations(engine) == (COLLATION, {COLLATION})
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.e2e
+def test_the_upgrade_tells_emoji_apart_on_an_older_utf8mb4_database(
+    utf8mb3_url: URL,
+) -> None:
+    """utf8mb4_unicode_ci stores emoji but calls any two of them the same tag."""
+    engine = sa.create_engine(utf8mb3_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.text(
+                f'ALTER DATABASE {DATABASE} '
+                'CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
+            ))
+        _migrate(utf8mb3_url, 'head')
+
+        assert _collations(engine) == (COLLATION, {COLLATION})
+        service = CatalogService(_Storage(engine))
+        service.create_product(description='Drill', tags=['🎯'])
+        service.create_product(description='Glue', tags=['🧰'])
+        with engine.connect() as conn:
+            assert conn.execute(sa.text('SELECT COUNT(*) FROM tags')).scalar() == 2
     finally:
         engine.dispose()
