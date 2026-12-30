@@ -16,10 +16,10 @@ A table that is already utf8mb4 is left alone. That spares a correctly created
 database a rebuild of ``photos``, and since MariaDB commits each ALTER as it
 goes, it lets a run that stopped part-way be repeated.
 
-``utf8mb4_unicode_ci`` treats a few more spellings as equal than
-``utf8mb3_general_ci``. If two values in a unique column now match, MariaDB
-refuses that table with a duplicate-key error naming them, and changes nothing
-in it: rename one and run the upgrade again.
+``utf8mb4_unicode_ci`` treats some spellings as equal that
+``utf8mb3_general_ci`` does not ("strasse" and "straße"). Where two rows of a
+unique key now match, MariaDB refuses the table without saying which they are,
+so they are looked for first and named, before anything is changed.
 
 ``CONVERT TO`` widens TEXT columns one step, so no value can stop fitting.
 
@@ -39,9 +39,43 @@ depends_on: Union[str, Sequence[str], None] = None
 
 CHARSET = 'CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci'
 
+# Every unique key with free text in it, as (table, other columns, text columns).
+UNIQUE_TEXT = (
+    ('material_taxonomy', (), ('name',)),
+    ('order_bundles', ('order_details_id',), ('label',)),
+    ('order_details', (), ('vendor', 'order_number')),
+    ('product_identifiers', (), ('id_type', 'value', 'vendor')),
+    ('tags', (), ('name',)),
+)
+
+
+def _colliding_rows(bind: sa.engine.Connection) -> list[str]:
+    """Rows of a unique key that differ now and would not after the conversion."""
+    found = []
+    for table, others, texts in UNIQUE_TEXT:
+        keys = list(others) + [
+            f"CONVERT({name} USING utf8mb4) COLLATE utf8mb4_unicode_ci" for name in texts
+        ]
+        shown = ", ', ', ".join(texts)
+        found += [
+            f"{table}: {rows}" for rows in bind.execute(sa.text(
+                f"SELECT GROUP_CONCAT('id ', id, ' (', {shown}, ')' SEPARATOR ' and ') "
+                f"FROM {table} GROUP BY {', '.join(keys)} HAVING COUNT(*) > 1"
+            )).scalars()
+        ]
+    return found
+
 
 def upgrade() -> None:
     bind = op.get_bind()
+    collisions = _colliding_rows(bind)
+    if collisions:
+        raise RuntimeError(
+            "Cannot convert to utf8mb4_unicode_ci, which treats these values as the "
+            "same: " + "; ".join(collisions) + ". Nothing was changed. Rename or "
+            "merge one of each, then run the upgrade again."
+        )
+
     database = bind.execute(sa.text("SELECT DATABASE()")).scalar()
     op.execute(f"ALTER DATABASE `{database}` {CHARSET}")
 

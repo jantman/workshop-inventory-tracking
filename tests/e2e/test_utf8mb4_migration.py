@@ -33,9 +33,9 @@ class _Storage:
         self.engine = engine
 
 
-def _migrate(url: URL, revision: str) -> None:
+def _alembic(url: URL, revision: str) -> subprocess.CompletedProcess:
     """Run Alembic in its own process: env.py reconfigures logging globally."""
-    result = subprocess.run(
+    return subprocess.run(
         [sys.executable, '-m', 'alembic', 'upgrade', revision],
         cwd=REPO_ROOT,
         env={
@@ -45,6 +45,10 @@ def _migrate(url: URL, revision: str) -> None:
         capture_output=True,
         text=True,
     )
+
+
+def _migrate(url: URL, revision: str) -> None:
+    result = _alembic(url, revision)
     assert result.returncode == 0, result.stdout + result.stderr
 
 
@@ -106,5 +110,30 @@ def test_the_upgrade_lets_a_utf8mb3_database_store_emoji(utf8mb3_url: URL) -> No
         assert descriptions == {kept.id: ACCENTED, glue.id: 'Glue 🧰'}
         assert left_behind == []
         assert default == 'utf8mb4_unicode_ci'
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.e2e
+def test_the_upgrade_names_values_that_would_become_duplicates(utf8mb3_url: URL) -> None:
+    _migrate(utf8mb3_url, BEFORE)
+    engine = sa.create_engine(utf8mb3_url)
+    try:
+        with engine.begin() as conn:
+            conn.execute(sa.text("INSERT INTO tags (name) VALUES ('strasse'), ('straße')"))
+
+        refused = _alembic(utf8mb3_url, 'head')
+
+        assert refused.returncode != 0
+        assert 'tags: id 1 (strasse) and id 2 (straße)' in refused.stderr
+        with engine.begin() as conn:
+            converted = conn.execute(sa.text(
+                'SELECT COUNT(*) FROM information_schema.tables '
+                "WHERE table_schema = :db AND table_collation LIKE 'utf8mb4%'"
+            ), {'db': DATABASE}).scalar()
+            assert converted == 0
+            conn.execute(sa.text("DELETE FROM tags WHERE name = 'straße'"))
+
+        _migrate(utf8mb3_url, 'head')
     finally:
         engine.dispose()

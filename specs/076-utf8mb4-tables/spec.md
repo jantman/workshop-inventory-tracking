@@ -57,13 +57,18 @@ details or pictures for that line or any line after it.
   stopped.
 - **FR-004**: The downgrade changes nothing. Every earlier revision works on `utf8mb4`,
   and converting back would destroy or refuse the text this change allows.
-- **FR-005**: Version 2.11.2 (PATCH: bug fix).
+- **FR-005**: If two rows of a unique key would become equal, the upgrade names them and
+  changes nothing.
+- **FR-006**: Version 2.11.2 (PATCH: bug fix).
 
 ## Trade-offs
 
-- `utf8mb4_unicode_ci` treats a few more spellings as equal than `utf8mb3_general_ci`. If
-  two values in a unique column now match, MariaDB refuses that table's conversion with a
-  duplicate-key error that names them. No row is lost; rename one and run the upgrade again.
+- `utf8mb4_unicode_ci` treats some spellings as equal that `utf8mb3_general_ci` does not
+  (`strasse` and `straße`). The upgrade refuses, before changing anything, if two rows of a
+  unique key would now match, and names them.
+- `utf8mb4_unicode_ci` also treats any two emoji as equal, so two tags that differ only by
+  emoji are one tag. A database created as the deployment guide says already behaves this
+  way. Specification text has no unique key and is unaffected.
 - `CONVERT TO` widens `TEXT` columns one step (`TEXT` to `MEDIUMTEXT`), so that no value
   can stop fitting. Nothing reads the narrower size.
 - Every converted table is rebuilt, `photos` included, so the application must be stopped.

@@ -7,7 +7,8 @@
 One Alembic revision, `b1a0c0d10014`: `ALTER DATABASE` for the default, then
 `ALTER TABLE ... CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci` for each base
 table whose collation is not already `utf8mb4_*`. The table list comes from
-`information_schema`, so no table can be forgotten.
+`information_schema`, so no table can be forgotten. Rows of a unique key that would become
+equal are looked for first, because MariaDB's own refusal does not name them.
 
 No application code changes.
 
