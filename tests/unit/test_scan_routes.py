@@ -59,6 +59,9 @@ class TestSuccessfulAnswers:
         assert UNKNOWN_CODE in page
         assert 'Kept widget' in page
 
+    def test_it_says_so_for_a_code_typed_in_lower_case(self, client):
+        assert UNKNOWN_CODE in client.get('/products?q=wit0123456789').get_data(as_text=True)
+
     def test_a_live_code_a_filter_excludes_is_not_called_unknown(self, client, service):
         product = service.create_product(description='Widget')
 

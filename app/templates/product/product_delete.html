@@ -40,6 +40,14 @@
                     <dt class="col-sm-4">Description</dt>
                     <dd class="col-sm-8" id="delete-description">{{ product.description }}</dd>
 
+                    <dt class="col-sm-4">Manufacturer</dt>
+                    <dd class="col-sm-8">
+                        {{ product.manufacturer or 'None' }} {{ product.manufacturer_part_number or '' }}
+                    </dd>
+
+                    <dt class="col-sm-4">Category</dt>
+                    <dd class="col-sm-8">{{ product.category_path or 'None' }}</dd>
+
                     <dt class="col-sm-4">Internal Code</dt>
                     <dd class="col-sm-8">
                         <code id="delete-internal-code">{{ product.internal_code or '—' }}</code>
@@ -79,6 +87,9 @@
                     <dd class="col-sm-8" id="delete-location">
                         {{ product.location or 'None' }}{% if product.sub_location %} / {{ product.sub_location }}{% endif %}
                     </dd>
+
+                    <dt class="col-sm-4">Notes</dt>
+                    <dd class="col-sm-8 text-break" id="delete-notes" style="white-space: pre-wrap">{{ product.notes or 'None' }}</dd>
                 </dl>
             </div>
         </div>

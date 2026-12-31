@@ -2936,8 +2936,11 @@ class CatalogService:
             session.flush()
             self._delete_unused_photos(session, photo_ids)
 
+        identifiers = [
+            (i['id_type'], i['value'], i['vendor']) for i in deletion.product['identifiers']
+        ]
         logger.info(
-            f"Deleted product {product_id} ({deletion.product['internal_code']}) "
+            f"Deleted product {product_id} with identifiers {identifiers} "
             f"and {deletion.attachments_deleted} attachment(s)"
         )
         return deletion

@@ -217,8 +217,8 @@ def product_search():
     # rather than read off an empty list: a filter can empty the list for a live
     # code, and another product's notes can mention a dead one.
     unknown_code = None
-    if internal_id.is_internal_id(filters['q']):
-        code = filters['q'].strip()
+    code = filters['q'].strip().upper()
+    if internal_id.is_internal_id(code):
         if service.find_product_by_identifier(
                 code, id_type=IdentifierType.INTERNAL.value) is None:
             unknown_code = code
@@ -540,7 +540,9 @@ def product_delete(product_id: int):
         if deletion is None:
             raise ItemNotFoundError(f"Product {product_id} not found", item_id=str(product_id))
 
-        flash(_product_deleted_sentence(deletion), 'success')
+        # Not 'success': main.js closes those after 5 seconds, and this may be
+        # the only list of identifiers to add to the product that was kept.
+        flash(_product_deleted_sentence(deletion), 'info')
         return redirect(url_for('product.product_search'))
 
     with PhotoService(_get_storage_backend()) as photos:

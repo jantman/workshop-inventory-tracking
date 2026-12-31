@@ -26,10 +26,10 @@ pytestmark = pytest.mark.unit
 ASIN = {'id_type': 'VENDOR', 'value': 'B0TESTDUPE', 'vendor': 'Amazon'}
 
 
-def png_bytes(color=(10, 120, 200)):
-    """A real PNG. Distinct colors, because identical bytes share one photo row."""
+def png_bytes():
+    """A real PNG: the photo service decodes what it is given."""
     buffer = io.BytesIO()
-    Image.new('RGB', (40, 30), color).save(buffer, format='PNG')
+    Image.new('RGB', (40, 30), (10, 120, 200)).save(buffer, format='PNG')
     return buffer.getvalue()
 
 
@@ -49,6 +49,7 @@ def photos(test_storage):
 def product(service):
     return service.create_product(
         description='Duplicate widget', quantity=3, tags=['blue'], identifiers=[ASIN],
+        notes='From the swap meet',
         specifications=[{'name': 'Color', 'value': 'Blue'}],
     )
 
@@ -58,10 +59,10 @@ def count(service, model, **filters):
         return session.query(model).filter_by(**filters).count()
 
 
-def attach(photos, product_id, color=(10, 120, 200)):
+def attach(photos, product_id):
     """Attach an image to a product and return its photo id."""
     return photos.upload_product_attachment(
-        product_id, png_bytes(color), 'a.png', 'image/png').photo_id
+        product_id, png_bytes(), 'a.png', 'image/png').photo_id
 
 
 class TestService:
@@ -169,6 +170,7 @@ class TestPage:
         page = client.get(self.url(product)).get_data(as_text=True)
 
         for expected in ('Duplicate widget', product.internal_code, 'B0TESTDUPE', 'blue',
+                         'From the swap meet',
                          'id="delete-attachment-count">1<',
                          'id="delete-specification-count">1<',
                          'id="delete-stock-flag">low<', 'id="confirm-delete-product"'):

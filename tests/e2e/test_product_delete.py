@@ -44,7 +44,8 @@ def test_delete_a_duplicate_then_scan_its_label(page, live_server):
     expect(page.locator("#delete-attachment-count")).to_have_text("2")
     page.click("#confirm-delete-product")
 
-    expect(page.locator(".alert-success")).to_contain_text("Amazon VENDOR B0TESTDUPE")
+    # .alert-info, because main.js closes a success alert after 5 seconds.
+    expect(page.locator(".alert-info.alert-dismissible")).to_contain_text("Amazon VENDOR B0TESTDUPE")
     expect(page.get_by_role("link", name="Kept widget")).to_be_visible()
     expect(page.get_by_role("link", name="Duplicate widget")).to_have_count(0)
 

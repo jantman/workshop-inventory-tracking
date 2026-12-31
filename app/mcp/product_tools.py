@@ -442,8 +442,8 @@ def print_product_labels(args: dict) -> dict:
     name='delete_product',
     title='Delete a product',
     description=(
-        'Permanently delete one product recorded in error, with its identifiers, '
-        'specifications and attachments. There is no undo. Needs both product_id and code, '
+        'Permanently delete one product recorded in error, with everything recorded on it: '
+        'identifiers, specifications, tags, count, notes and attachments. There is no undo. Needs both product_id and code, '
         'which must name the same product. Refused while the product has purchases. The '
         'answer describes the deleted product, so an identifier worth keeping can be added '
         'to another with add_product_identifier.'

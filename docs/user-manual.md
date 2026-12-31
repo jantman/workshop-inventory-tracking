@@ -998,7 +998,7 @@ text is kept in the browser. Come back to the form and it offers to restore it.
 
 For a product added by mistake, or a duplicate. **Delete** on the product's page opens a
 confirmation page that lists what goes with it: its identifiers, attached files,
-specifications, tags, count and stock flag. Deleting is permanent; there is no undo.
+specifications, tags, count, stock flag and notes. Deleting is permanent; there is no undo.
 
 - **A product with purchases cannot be deleted**, whether or not they have arrived, because
   its price and order history would go with it. If the purchases were recorded in error
@@ -3528,7 +3528,7 @@ Attachments belong to a product or a purchase. Item photos (see
 | POST | `/api/tags/rename` | `{old_name, new_name}` | `{from, to, merged, products}`; when the new name exists the two tags are merged |
 | POST | `/api/categories/rename` | `{old_path, new_path}` | `{from, to, products, categories}`; sub-categories move too |
 | PATCH | `/api/inventory/<ja_id>/status` | `{active: true\|false}` | `{success, message, active}`; 404 for an unknown item |
-| DELETE | `/api/products/<id>` | | `{product, attachments_deleted}`, where `product` is the product as it was; 400 while it has purchases |
+| DELETE | `/api/products/<id>` | | `{product, attachments_deleted}`, where `product` is the product as it was, without its attachments, which are only counted; 400 while it has purchases |
 | POST | `/api/products/<id>/identifiers` | `{id_type, value, vendor?, override?}` | 201 `{identifier}`; 409 with `owning_product_id` when another product has it |
 | DELETE | `/api/products/<id>/identifiers/<identifier_id>` | | 204; 400 for the product's internal code, which cannot be removed |
 
@@ -3671,7 +3671,7 @@ MCP clients such as these send JSON and no `Origin`.
 | `set_product_stock_flag` | Flag low or out, or clear the flag. |
 | `move_products` | Move products by internal code to a location and optional sub-location. |
 | `print_product_labels` | Print product labels. |
-| `delete_product` | Permanently delete a product, with its identifiers, specifications and attachments. Needs both `product_id` and `code`, which must name the same product. Refused while it has purchases. |
+| `delete_product` | Permanently delete a product, with everything recorded on it. Needs both `product_id` and `code`, which must name the same product. Refused while it has purchases. |
 | `add_product_identifier` | Attach an identifier (part number, UPC, vendor item ID...). Refused when another product has it, naming that product. |
 | `remove_product_identifier` | Detach one identifier, by the `identifier_id` from `get_product`. The internal code cannot be removed. |
 | `capture_listing` | Record an order for a vendor listing URL as an outstanding purchase, on the product its item ID names or a new one. When it looks like a duplicate it is refused with `details.assessment`; call again with `acknowledged_duplicate_of` or `attach_to`. |
