@@ -24,8 +24,8 @@ A category path is at most three segments, `/`-separated, and the application lo
 
 ## Scope
 
-**Settled here**: electronics, electrical, fasteners, tools, adhesives & chemicals, and
-mechanical.
+**Settled here**: electronics, electrical, fasteners, tools, adhesives & chemicals,
+mechanical, materials, and collectibles.
 
 **Not settled**: general DIY, 3D printing, hand and power tools, measuring tools, and
 automotive diagnostics. `tools` holds *consumable* tooling only: a tap is filed there, the tap
@@ -233,6 +233,7 @@ Bench stock: what goes onto a bench, a board, or into a project.
 | `cables & adapters/data & serial` | Serial, DB, SATA and eSATA cables, UPS data cables |
 | `power/power supplies` | Mains-input supplies, wall warts, transformers. Bench instruments are `test & measurement` |
 | `power/dc-dc converters` | Buck, boost and regulator modules |
+| `power/high voltage` | Modules whose output is kilovolts, including negative ion generators |
 | `power/batteries` | Cells and packs of any chemistry |
 | `power/battery holders & chargers` | Holders, clips, chargers |
 | `power/distribution & din rail` | DIN rail, terminal blocks, bus bars |
@@ -388,6 +389,7 @@ Machine components that are not threaded fasteners.
 | `wire & wire rope/music & spring wire` | Music wire and spring-temper wire |
 | `wire & wire rope/safety wire` | Lockwire and general-purpose tie wire |
 | `wire & wire rope/wire rope & fittings` | Wire rope, cable, and its thimbles, ferrules, clips and turnbuckles |
+| `rope & cordage` | Fiber and synthetic rope, cord and twine. Wire rope is `wire & wire rope/wire rope & fittings` |
 | `wheels & casters` | Rolling things |
 | `wheels & casters/casters` | Swivel, rigid and locking casters |
 | `wheels & casters/wheels` | Loose wheels and their axles |
@@ -399,6 +401,28 @@ Machine components that are not threaded fasteners.
 | `power transmission/chain & sprockets` | Roller chain, links and sprockets |
 | `power transmission/gears` | Spur, bevel and worm gears, and racks |
 | `linear motion` | Linear rails, shafts and bearings, lead screws and nuts |
+
+---
+
+## materials
+
+Non-metal stock used up in building something. Raw metal stock is never here: it is held by
+the Inventory side of the application.
+
+| Branch | What belongs in it |
+|---|---|
+| `edge banding & veneer` | Iron-on and glue-on edge banding, and veneer |
+
+---
+
+## collectibles
+
+Things kept for interest rather than use, such as antique instruments. An instrument that is
+used at the bench is `electronics/test & measurement`, however old it is.
+
+| Branch | What belongs in it |
+|---|---|
+| `radioactive` | Items that are themselves radioactive — uranium glass, radium-painted parts, check sources |
 
 ---
 
@@ -463,10 +487,11 @@ new key is added to this table when it is first needed rather than invented whil
 | `mechanical/springs/*` | `OD`, `Wire Diameter`, `Length`, `Rate`, `Material` |
 | `mechanical/lubrication fittings` | `Thread`, `Angle`, `Type` |
 | `mechanical/seals & gaskets/*` | `Size`, `ID`, `OD`, `Cross Section`, `Material`, `Durometer` |
-| `mechanical/wire & wire rope/*` | `Size`, `Material`, `Length` |
+| `mechanical/wire & wire rope/*`, `rope & cordage` | `Size`, `Material`, `Length` |
 | `mechanical/wheels & casters/*` | `Size`, `Capacity`, `Mount`, `Type`, `Material` |
 | `mechanical/power transmission/*` | `Size`, `Bore`, `Type`, `Material` |
 | `mechanical/linear motion` | `Size`, `Length`, `Type`, `Thread` |
+| `materials/edge banding & veneer` | `Width`, `Length`, `Material`, `Color` |
 
 ### Key meanings
 
@@ -538,7 +563,7 @@ Uncategorized is an ordinary state. These are known, decided, and not gaps:
   automotive diagnostics.
 - **Finished consumer instruments** — the weather station, the Govee display. Neither a sensor
   nor a display in this tree's sense.
-- **One-offs with nothing to join** — label tape, Cameo vinyl, negative ion generators.
+- **One-offs with nothing to join** — label tape, Cameo vinyl.
 - **Catch-all bins** — "Misc. Components", "Misc. Terminals", "Misc Connectors / Adapters",
   "Misc. Electronics". A `misc` branch under every parent is how a taxonomy dies. Products from
   these bins are filed by what they actually are, or left uncategorized.
