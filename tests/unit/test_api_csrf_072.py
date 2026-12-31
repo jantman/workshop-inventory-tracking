@@ -158,6 +158,9 @@ class TestJsonWritesNeedNoToken:
             f'/api/products/{product.id}/identifiers/{identifier_id}'
         ).status_code == 204
 
+    def test_product_delete(self, csrf_client, product):
+        assert csrf_client.delete(f'/api/products/{product.id}').status_code == 200
+
     def test_scan(self, csrf_client, product):
         response = csrf_client.post('/api/scan', json={'scan': product.internal_code})
         assert response.status_code == 200
@@ -184,6 +187,11 @@ class TestFormsStillRefuseWithoutAToken:
         response = csrf_client.post(f'/products/{product.id}/purchases/new',
                                     data={'vendor': 'Store'})
         assert refused_for_csrf(response)
+
+    def test_product_delete_form(self, csrf_client, catalog, product):
+        response = csrf_client.post(f'/products/{product.id}/delete')
+        assert refused_for_csrf(response)
+        assert catalog.get_product(product.id) is not None
 
     def test_order_edit_form(self, csrf_client, order):
         response = csrf_client.post(f'/products/orders/{VENDOR}/{ORDER}/edit',

@@ -63,6 +63,7 @@ from .models import (
     OrderLineState,
     OutstandingReceipt,
     OutstandingReceiptPlan,
+    ProductDeletion,
     PurchaseDeletion,
     ReviewedLine,
     ScanClassification,
@@ -1392,7 +1393,7 @@ class CatalogService:
                 return False
             if identifier.id_type == IdentifierType.INTERNAL.value:
                 # The label code is printed on the product's label; nothing can
-                # add it back, and without it the label scans as "create".
+                # add it back, and without it the label scans as nothing.
                 raise ValidationError(
                     "A product's internal code cannot be removed",
                     field='identifier_id', value=str(identifier_id)
@@ -2859,6 +2860,88 @@ class CatalogService:
                 product.stock_status_updated_at = None
         return True
 
+    @staticmethod
+    def _delete_unused_photos(session, photo_ids: Iterable[int]) -> None:
+        """Delete each photo that no attachment and no inventory item still uses.
+
+        Call it after flushing the delete of the attachments that named them.
+
+        **This is the third statement of one rule.** The other two are
+        PhotoService.delete_attachment and
+        PhotoService.cleanup_orphaned_photos; a change to the rule has to
+        find all three. It is restated rather than shared because
+        PhotoService holds a *separate* session, so calling into it here
+        would make this two transactions -- and a crash between them would
+        leave photos the caller promised were gone.
+        """
+        for photo_id in photo_ids:
+            still_referenced = session.query(ProductAttachment).filter(
+                ProductAttachment.photo_id == photo_id
+            ).count() or session.query(ItemPhotoAssociation).filter(
+                ItemPhotoAssociation.photo_id == photo_id
+            ).count()
+
+            if not still_referenced:
+                photo = session.query(Photo).filter(Photo.id == photo_id).first()
+                if photo is not None:
+                    session.delete(photo)
+
+    def delete_product(self, product_id: int) -> Optional[ProductDeletion]:
+        """Remove a product recorded in error, and everything only it owns (077).
+
+        Its identifiers, specifications, tag links and attachments go with it,
+        and so does any photo those attachments were the last reference to.
+
+        **Refused while the product has a purchase**, because the foreign key
+        cascades: deleting the product would take its purchase history, and
+        lines off orders, without a word. The product row is locked before the
+        check, so no purchase can be added between it and the delete.
+
+        Args:
+            product_id: The product to remove.
+
+        Returns:
+            A ProductDeletion describing what went, or None when there was no
+            such product.
+
+        Raises:
+            ValidationError: The product has purchases. Nothing was changed.
+        """
+        with self._session() as session:
+            product = session.query(Product).filter(
+                Product.id == product_id
+            ).with_for_update().first()
+            if product is None:
+                return None
+
+            purchases = session.query(Purchase).filter(
+                Purchase.product_id == product_id
+            ).count()
+            if purchases:
+                noun = 'purchase' if purchases == 1 else 'purchases'
+                raise ValidationError(
+                    f"Product {product_id} has {purchases} {noun} and cannot be deleted. "
+                    f"Delete its purchases first.",
+                    field='product_id', value=str(product_id)
+                )
+
+            photo_ids = [attachment.photo_id for attachment in product.attachments]
+            deletion = ProductDeletion(
+                product=product.to_dict(include_related=True),
+                attachments_deleted=len(photo_ids),
+            )
+
+            session.delete(product)
+            # Flush so the reference check sees the attachment rows gone.
+            session.flush()
+            self._delete_unused_photos(session, photo_ids)
+
+        logger.info(
+            f"Deleted product {product_id} ({deletion.product['internal_code']}) "
+            f"and {deletion.attachments_deleted} attachment(s)"
+        )
+        return deletion
+
     def delete_purchase(self, purchase_id: int) -> Optional[PurchaseDeletion]:
         """Remove one purchase recorded in error (032 FR-001, issue #130).
 
@@ -2922,25 +3005,7 @@ class CatalogService:
             )
 
             # FR-006: the bytes go only when nothing else wants them.
-            #
-            # **This is the third statement of one rule.** The other two are
-            # PhotoService.delete_attachment and
-            # PhotoService.cleanup_orphaned_photos; a change to the rule has to
-            # find all three. It is restated rather than shared because
-            # PhotoService holds a *separate* session, so calling into it here
-            # would make this two transactions -- and a crash between them would
-            # leave photos this method promised were gone.
-            for photo_id in photo_ids:
-                still_referenced = session.query(ProductAttachment).filter(
-                    ProductAttachment.photo_id == photo_id
-                ).count() or session.query(ItemPhotoAssociation).filter(
-                    ItemPhotoAssociation.photo_id == photo_id
-                ).count()
-
-                if not still_referenced:
-                    photo = session.query(Photo).filter(Photo.id == photo_id).first()
-                    if photo is not None:
-                        session.delete(photo)
+            self._delete_unused_photos(session, photo_ids)
 
         logger.info(
             f"Deleted purchase {purchase_id} "
@@ -6111,6 +6176,12 @@ class CatalogService:
             )
             if product is not None:
                 return ScanResolution('product', classification, product=product)
+
+            if kind is ScanKind.INTERNAL:
+                # The label of a deleted product (077 FR-007). Not 'create': the
+                # form cannot store an internal code, so it would file this one
+                # as a part number and the label would still not scan.
+                return ScanResolution('search', classification)
 
             return ScanResolution('create', classification, prefill={
                 'identifier': classification.value,

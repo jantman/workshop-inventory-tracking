@@ -15,7 +15,7 @@ CONTRACT_TOOLS = {
     'move_items', 'print_item_labels',
     'search_products', 'get_product', 'get_reorder_list', 'add_product', 'edit_product',
     'set_product_category', 'set_product_count', 'adjust_product_count',
-    'set_product_stock_flag', 'move_products', 'print_product_labels',
+    'set_product_stock_flag', 'move_products', 'print_product_labels', 'delete_product',
     'list_label_types', 'list_materials', 'list_item_types_and_shapes', 'list_locations',
     'list_product_categories',
     # 072
@@ -169,7 +169,7 @@ class TestToolsList:
     def test_lists_every_contract_tool(self, client):
         tools = rpc(client, 'tools/list').get_json()['result']['tools']
         names = [t['name'] for t in tools]
-        assert len(names) == 52
+        assert len(names) == 53
         assert set(names) == CONTRACT_TOOLS
 
     def test_each_tool_is_described(self, client):
@@ -252,7 +252,7 @@ class TestToolsCall:
 def test_072_markers(client):
     tools = {t['name']: t['annotations'] for t in rpc(client, 'tools/list').get_json()['result']['tools']}
     for name in ('delete_purchase', 'delete_attachment', 'delete_item_photo',
-                 'remove_product_identifier'):
+                 'remove_product_identifier', 'delete_product'):
         assert tools[name]['destructiveHint'] is True, name
     for name in ('edit_order', 'edit_purchase', 'reorder_attachments', 'rename_tag',
                  'rename_category', 'set_item_active'):

@@ -164,7 +164,11 @@
                 {% else %}
                 <tr>
                     <td colspan="7" class="text-center text-muted py-4" id="no-products">
+                        {% if is_product_code %}
+                        No product carries the code {{ filters.q.strip() }}. It may have been deleted.
+                        {% else %}
                         Nothing here matches.
+                        {% endif %}
                     </td>
                 </tr>
                 {% endfor %}

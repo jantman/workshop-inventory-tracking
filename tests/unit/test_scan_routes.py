@@ -43,6 +43,14 @@ class TestSuccessfulAnswers:
         assert '/products/new' in body['url']
         assert 'identifier=00012345678905' in body['url']
 
+    def test_an_unknown_internal_code_says_no_product_carries_it(self, client):
+        """077 FR-007: what the label of a deleted product answers"""
+        body = client.post('/api/scan', json={'scan': 'WIT0123456789'}).get_json()
+
+        assert body['outcome'] == 'search'
+        page = client.get(body['url']).get_data(as_text=True)
+        assert 'No product carries the code WIT0123456789' in page
+
     def test_a_ja_id_is_200_and_goes_to_the_items_edit_page(self, client):
         """Feature 067: no existence check -- the edit page answers a miss"""
         response = client.post('/api/scan', json={'scan': 'ja000123'})

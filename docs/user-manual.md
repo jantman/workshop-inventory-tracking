@@ -21,6 +21,7 @@
 
 8. [The Product Catalog](#the-product-catalog)
 9. [Adding a Product](#adding-a-product)
+    - [Deleting a Product](#deleting-a-product)
 10. [Product Identifiers](#product-identifiers)
 11. [Scanning Products](#scanning-products)
     - [Distributor Labels](#distributor-labels)
@@ -993,6 +994,20 @@ what makes a product scannable before any label has been printed.
 If the connection drops while you are part-way through writing a description, the
 text is kept in the browser. Come back to the form and it offers to restore it.
 
+### Deleting a Product
+
+For a product added by mistake, or a duplicate. **Delete** on the product's page opens a
+confirmation page that lists what goes with it: its identifiers, attached files,
+specifications, tags, count and stock flag. Deleting is permanent; there is no undo.
+
+- **A product with purchases cannot be deleted**, whether or not they have arrived, because
+  its price and order history would go with it. If the purchases were recorded in error
+  too, [delete them](#removing-a-purchase-recorded-in-error) first.
+- **Its identifiers become free.** The message afterwards lists them. When deleting a
+  duplicate, add the ones that belong to the product you kept, so that scanning or
+  capturing that listing finds it.
+- **Its label stops working.** Scanning it says that no product carries the code.
+
 ## Product Identifiers
 
 A product can carry any number of coded names, of five kinds:
@@ -1067,6 +1082,7 @@ A scan always gets an answer. There is no "not found":
 |---|---|
 | An inventory JA ID (`JA` and six digits) | That item's edit page opens, or "not found" if there is no such item |
 | An internal code, or a barcode you have cataloged | The product opens |
+| An internal code no product carries, such as a deleted product's label | A message saying so |
 | A manufacturer's own 2D barcode | Exactly as though you had scanned the plain barcode it carries |
 | A valid barcode you have not cataloged | A create form, with the barcode already attached |
 | A distributor's 2D label | A create form, filled in from the label |
@@ -1199,7 +1215,8 @@ Two more things worth knowing:
 
 - **The product survives.** Deleting every purchase of a product leaves the
   product, its identifiers, specifications, photos and datasheets exactly as
-  they were. This is not a way to delete a product.
+  they were. To remove the product as well, see
+  [Deleting a Product](#deleting-a-product).
 - **The order survives too, or stops existing.** An order is only ever worked
   out from the purchases carrying its number, so a deleted line simply leaves
   it. Delete every line and that order number reads "nothing captured under this
@@ -3511,6 +3528,7 @@ Attachments belong to a product or a purchase. Item photos (see
 | POST | `/api/tags/rename` | `{old_name, new_name}` | `{from, to, merged, products}`; when the new name exists the two tags are merged |
 | POST | `/api/categories/rename` | `{old_path, new_path}` | `{from, to, products, categories}`; sub-categories move too |
 | PATCH | `/api/inventory/<ja_id>/status` | `{active: true\|false}` | `{success, message, active}`; 404 for an unknown item |
+| DELETE | `/api/products/<id>` | | `{product, attachments_deleted}`, where `product` is the product as it was; 400 while it has purchases |
 | POST | `/api/products/<id>/identifiers` | `{id_type, value, vendor?, override?}` | 201 `{identifier}`; 409 with `owning_product_id` when another product has it |
 | DELETE | `/api/products/<id>/identifiers/<identifier_id>` | | 204; 400 for the product's internal code, which cannot be removed |
 
@@ -3653,6 +3671,7 @@ MCP clients such as these send JSON and no `Origin`.
 | `set_product_stock_flag` | Flag low or out, or clear the flag. |
 | `move_products` | Move products by internal code to a location and optional sub-location. |
 | `print_product_labels` | Print product labels. |
+| `delete_product` | Permanently delete a product, with its identifiers, specifications and attachments. Needs both `product_id` and `code`, which must name the same product. Refused while it has purchases. |
 | `add_product_identifier` | Attach an identifier (part number, UPC, vendor item ID...). Refused when another product has it, naming that product. |
 | `remove_product_identifier` | Detach one identifier, by the `identifier_id` from `get_product`. The internal code cannot be removed. |
 | `capture_listing` | Record an order for a vendor listing URL as an outstanding purchase, on the product its item ID names or a new one. When it looks like a duplicate it is refused with `details.assessment`; call again with `acknowledged_duplicate_of` or `attach_to`. |
@@ -3738,7 +3757,7 @@ These stay in the web UI:
 
 - Capturing a DigiKey order by sales order number, and the review steps of
   McMaster-Carr and Amazon order capture.
-- Deleting items or products.
+- Deleting items.
 - Exports.
 - Materials administration.
 - The handheld screens.

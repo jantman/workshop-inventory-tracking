@@ -2709,6 +2709,18 @@ class PurchaseDeletion:
 
 
 @dataclass(frozen=True)
+class ProductDeletion:
+    """What one deleted product was, reported back after it is gone (077).
+
+    ``product`` is ``Product.to_dict(include_related=True)``, read inside the
+    transaction for the reason ``PurchaseDeletion`` states. It is how a caller
+    learns which identifiers went, to add one to the product that stays.
+    """
+    product: Dict[str, Any]
+    attachments_deleted: int = 0
+
+
+@dataclass(frozen=True)
 class OutstandingReceipt:
     """One outstanding purchase a backfill sweep would mark received (042 FR-001).
 

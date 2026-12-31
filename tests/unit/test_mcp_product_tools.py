@@ -327,3 +327,57 @@ class TestTagsAndCategories:
         assert report['products'] == 1
         assert service.get_product(product.id).category_path == 'fasteners/screws'
         fails(client, 'rename_category', {'old_path': 'nope', 'new_path': 'x'})
+
+
+@pytest.mark.unit
+class TestDelete:
+    """delete_product (077)"""
+
+    def test_it_deletes_and_describes_what_went(self, client, service):
+        product = service.create_product(
+            description='Duplicate widget',
+            identifiers=[{'id_type': 'VENDOR', 'value': 'B0TESTDUPE', 'vendor': 'Amazon'}])
+
+        result = ok(client, 'delete_product',
+                    {'product_id': product.id, 'code': product.internal_code.lower()})
+
+        assert result['deleted']['description'] == 'Duplicate widget'
+        assert 'B0TESTDUPE' in [i['value'] for i in result['deleted']['identifiers']]
+        assert result['attachments_deleted'] == 0
+        assert service.get_product(product.id) is None
+
+    def test_a_mismatched_code_is_refused_without_naming_the_right_one(self, client, service):
+        wanted = service.create_product(description='Wanted')
+        other = service.create_product(description='Other')
+
+        error = fails(client, 'delete_product',
+                      {'product_id': wanted.id, 'code': other.internal_code})['error']
+
+        assert 'do not name the same product' in error
+        assert wanted.internal_code not in error
+        assert service.get_product(wanted.id) is not None
+        assert service.get_product(other.id) is not None
+
+    @pytest.mark.parametrize('missing', ['product_id', 'code'])
+    def test_both_references_are_required(self, client, service, missing):
+        product = service.create_product(description='Widget')
+        args = {'product_id': product.id, 'code': product.internal_code}
+        del args[missing]
+
+        fails(client, 'delete_product', args)
+
+        assert service.get_product(product.id) is not None
+
+    def test_a_product_with_a_purchase_is_refused(self, client, service):
+        product = service.create_product(description='Widget')
+        service.record_purchase(product.id, 'Store', quantity=1)
+
+        error = fails(client, 'delete_product',
+                      {'product_id': product.id, 'code': product.internal_code})['error']
+
+        assert 'has 1 purchase' in error
+        assert len(service.get_purchase_history(product.id)) == 1
+
+    def test_a_missing_product(self, client):
+        assert 'not found' in fails(client, 'delete_product',
+                                    {'product_id': 999999, 'code': 'WIT0000000000'})['error']
