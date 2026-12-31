@@ -2921,7 +2921,7 @@ class CatalogService:
                 noun = 'purchase' if purchases == 1 else 'purchases'
                 raise ValidationError(
                     f"Product {product_id} has {purchases} {noun} and cannot be deleted. "
-                    f"Delete its purchases first.",
+                    f"If they were recorded in error too, delete them first.",
                     field='product_id', value=str(product_id)
                 )
 
