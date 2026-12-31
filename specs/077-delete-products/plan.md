@@ -18,7 +18,7 @@
 - **API**: `DELETE /api/products/<id>`.
 - **MCP**: `delete_product`, marked destructive.
 - **Scan**: an internal code no product carries resolves to `search` instead of `create`.
-  The product list's empty row names the code.
+  The product list looks the code up and says so above the table, whatever else matches.
 
 ## Constitution check
 

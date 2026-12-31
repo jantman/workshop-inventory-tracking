@@ -8,6 +8,7 @@ Author: Jason Antman, 2026.
 """
 
 import io
+import re
 
 import pytest
 from PIL import Image
@@ -163,12 +164,16 @@ class TestPage:
 
     def test_it_lists_what_goes_and_changes_nothing(self, client, service, photos, product):
         attach(photos, product.id)
+        service.set_stock_status(product.id, 'low')
 
         page = client.get(self.url(product)).get_data(as_text=True)
 
         for expected in ('Duplicate widget', product.internal_code, 'B0TESTDUPE', 'blue',
-                         'id="delete-attachment-count">1<', 'id="confirm-delete-product"'):
+                         'id="delete-attachment-count">1<',
+                         'id="delete-specification-count">1<',
+                         'id="delete-stock-flag">low<', 'id="confirm-delete-product"'):
             assert expected in page
+        assert re.search(r'id="delete-quantity">\s*3\s*<', page)
         assert service.get_product(product.id) is not None
 
     def test_a_product_with_purchases_gets_the_reason_and_no_button(self, client, service,

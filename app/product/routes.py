@@ -213,13 +213,22 @@ def product_search():
         flash(e.message, 'error')
         products = []
 
+    # Where a scan of a deleted product's label lands (077 FR-007). Looked up
+    # rather than read off an empty list: a filter can empty the list for a live
+    # code, and another product's notes can mention a dead one.
+    unknown_code = None
+    if internal_id.is_internal_id(filters['q']):
+        code = filters['q'].strip()
+        if service.find_product_by_identifier(
+                code, id_type=IdentifierType.INTERNAL.value) is None:
+            unknown_code = code
+
     return render_template(
         'product/search.html',
         title='Products',
         products=products,
         filters=filters,
-        # Where a scan of a deleted product's label lands (077 FR-007).
-        is_product_code=internal_id.is_internal_id(filters['q']),
+        unknown_code=unknown_code,
     )
 
 

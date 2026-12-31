@@ -57,7 +57,7 @@ def test_delete_a_duplicate_then_scan_its_label(page, live_server):
         assert session.query(Photo).count() == 0
 
     scan(page, duplicate.internal_code)
-    expect(page.locator("#no-products")).to_contain_text(
+    expect(page.locator("#unknown-product-code")).to_contain_text(
         f"No product carries the code {duplicate.internal_code}")
 
 

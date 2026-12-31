@@ -10,5 +10,5 @@
 - [X] T006 [US1] [US3] `tests/e2e/test_product_delete.py`
 - [X] T007 `docs/user-manual.md`
 - [X] T008 Version 2.13.0 in the places feature 076 changed
-- [ ] T009 `nox -s tests` and the full `nox -s e2e` pass with a clean working tree
-- [ ] T010 Blind review of the diff by a fresh subagent; real findings fixed
+- [X] T009 `nox -s tests` and the full `nox -s e2e` pass with a clean working tree
+- [X] T010 Blind review of the diff by a fresh subagent; real findings fixed
