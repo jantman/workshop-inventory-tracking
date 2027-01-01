@@ -554,7 +554,8 @@ def remove_product_identifier(args: dict) -> dict:
                                              'alongside anyway.'),
         'attach_to': {'type': ['string', 'integer'],
                       'description': '"new" for a new product, or the ID of an existing '
-                                     'product to attach to.'},
+                                     'product to attach to. When the item id already names '
+                                     'a product, only that product\'s ID or "new".'},
     }, required=('url',)),
     read_only=False,
 )
