@@ -106,6 +106,10 @@ DETAIL_FIELD_MAX_LENGTHS = {
     'sub_location': 100,
 }
 
+# The most an Integer and a Numeric(10, 2) column hold.
+MAX_INTEGER = 2**31 - 1
+MAX_PRICE = Decimal('99999999.99')
+
 # The identifier types whose meaning depends on knowing whose identifier it is.
 VENDOR_SCOPED_TYPES = (IdentifierType.VENDOR, IdentifierType.DISTRIBUTOR)
 
@@ -1899,6 +1903,14 @@ class CatalogService:
         if wording is not None:
             wording = self._validate_description(wording)
 
+        # The product is saved before the purchase, so a value the purchase's
+        # columns cannot hold has to be refused before either.
+        self._refuse_oversized_purchase(
+            vendor=vendor_name, vendor_item_id=item_id, listing_title=title,
+            listing_url=listing_url, quantity=count, unit_price=price,
+            pack_size=pack_count, pack_price=paid_per_pack,
+        )
+
         acknowledged = _as_int(acknowledged_duplicate_of)
         requested_product_id = None if attach_to == 'new' else _as_int(attach_to)
         create_new_requested = attach_to == 'new'
@@ -2055,6 +2067,31 @@ class CatalogService:
             # `contracts/purchase-pack-fields.md`.
             **_pack_fields(self, pack_count, paid_per_pack),
         )
+
+    @staticmethod
+    def _refuse_oversized_purchase(**values: Any) -> None:
+        """Refuse a value that does not fit its purchases column.
+
+        Raises:
+            ValidationError: Naming the first field that does not fit.
+        """
+        for field, value in values.items():
+            if value is None:
+                continue
+            label = field.replace('_', ' ')
+            if isinstance(value, str):
+                limit = Purchase.__table__.c[field].type.length
+                if len(value) > limit:
+                    raise ValidationError(
+                        f"The {label} is longer than {limit} characters",
+                        field=field, value=value[:100],
+                    )
+                continue
+            limit = MAX_PRICE if isinstance(value, Decimal) else MAX_INTEGER
+            if value > limit:
+                raise ValidationError(
+                    f"The {label} is too large: {value}", field=field, value=str(value)
+                )
 
     def _apply_pack(
         self,

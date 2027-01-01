@@ -406,6 +406,39 @@ class TestAttachVsCreate:
         assert purchase.product_id is not None
         assert service.get_product(purchase.product_id).description == 'Blue widget'
 
+    @pytest.mark.parametrize('field,value', [
+        ('vendor', 'v' * 201),
+        ('vendor_item_id', 'i' * 101),
+        ('listing_title', 't' * 501),
+        ('url', 'https://example.com/' + 'u' * 1000),
+        ('quantity', 2**31),
+        ('unit_price', '100000000'),
+        ('pack_size', 2**31),
+        ('pack_price', '100000000'),
+    ])
+    def test_a_value_too_big_for_the_purchase_writes_nothing(self, service, field, value):
+        """The product is saved first, so this is refused before it is touched.
+
+        SQLite would accept every one of these; MariaDB refuses them, by which
+        time the product had already been changed or created.
+        """
+        existing = service.create_product(description='Kept wording')
+        capture = {'vendor': 'Store', 'description': 'New wording', 'quantity': 1, field: value}
+
+        for attach_to in (existing.id, 'new'):
+            with pytest.raises(ValidationError):
+                service.capture_order(**capture, attach_to=attach_to)
+
+        assert [p.description for p in service.list_products()] == ['Kept wording']
+        assert service.get_purchase_history(existing.id) == []
+
+    def test_values_that_just_fit_the_purchase_are_recorded(self, service):
+        purchase = service.capture_order(
+            vendor='v' * 200, vendor_item_id='i' * 100, listing_title='t' * 500,
+            url='u' * 1000, quantity=2**31 - 1, unit_price='99999999.99', description='Widget',
+        )
+        assert (len(purchase.listing_title), purchase.quantity) == (500, 2**31 - 1)
+
     def test_a_different_identifier_creates_a_second_product(self, service):
         service.capture_order(vendor='Amazon', vendor_item_id='B0ABCDEFGH')
         service.capture_order(vendor='Amazon', vendor_item_id='B0ZZZZZZZZ')
