@@ -43,6 +43,8 @@ ROOTS = (
     "tools",
     "adhesives & chemicals",
     "mechanical",
+    "materials",
+    "collectibles",
 )
 
 # app/database.py: Product.category_path is String(512).
@@ -159,7 +161,7 @@ class TestCategoryPathShape:
         ]
         assert orphans == []
 
-    def test_roots_are_the_three_agreed(self):
+    def test_roots_are_the_agreed_ones(self):
         assert sorted({p.split("/")[0] for p in DEFAULT_CATEGORY_PATHS}) == sorted(ROOTS)
 
     def test_no_parent_has_more_than_twenty_children(self):
