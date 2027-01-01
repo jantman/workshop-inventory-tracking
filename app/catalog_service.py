@@ -106,6 +106,10 @@ DETAIL_FIELD_MAX_LENGTHS = {
     'sub_location': 100,
 }
 
+# The most an Integer and a Numeric(10, 2) column hold.
+MAX_INTEGER = 2**31 - 1
+MAX_PRICE = Decimal('99999999.99')
+
 # The identifier types whose meaning depends on knowing whose identifier it is.
 VENDOR_SCOPED_TYPES = (IdentifierType.VENDOR, IdentifierType.DISTRIBUTOR)
 
@@ -1779,6 +1783,7 @@ class CatalogService:
         packs: Optional[Any] = None,
         pack_size: Optional[Any] = None,
         pack_price: Optional[Any] = None,
+        refuse_missing_product: bool = False,
     ) -> Purchase:
         """Capture an order while the vendor's listing is still on screen.
 
@@ -1835,6 +1840,9 @@ class CatalogService:
                 so applying it any earlier would apply it to the wrong product.
                 It never fetches an image; that is the route's job, and
                 deliberately outside this transaction.
+            refuse_missing_product: Raise when ``attach_to`` names a product
+                that does not exist, instead of creating one. For a caller that
+                can correct the id, which a page's operator cannot.
 
         Returns:
             The newly created Purchase.
@@ -1843,6 +1851,8 @@ class CatalogService:
             ValidationError: If vendor is missing or a value fails validation.
             CaptureDecisionRequired: If a duplicate or an uncorroborated
                 identifier match needs the operator's answer. Nothing is written.
+            ItemNotFoundError: With ``refuse_missing_product``, if ``attach_to``
+                names a product that does not exist. Nothing is written.
         """
         vendor_name = _clean(vendor)
         if not vendor_name:
@@ -1893,6 +1903,14 @@ class CatalogService:
         if wording is not None:
             wording = self._validate_description(wording)
 
+        # The product is saved before the purchase, so a value the purchase's
+        # columns cannot hold has to be refused before either.
+        self._refuse_oversized_purchase(
+            vendor=vendor_name, vendor_item_id=item_id, listing_title=title,
+            listing_url=listing_url, quantity=count, unit_price=price,
+            pack_size=pack_count, pack_price=paid_per_pack,
+        )
+
         acknowledged = _as_int(acknowledged_duplicate_of)
         requested_product_id = None if attach_to == 'new' else _as_int(attach_to)
         create_new_requested = attach_to == 'new'
@@ -1920,15 +1938,6 @@ class CatalogService:
                 match_open = True
             else:
                 product = self.get_product(requested_product_id)
-                if product is None:
-                    # The spec's stated edge case: the choice named a product
-                    # that has since gone. Creating one is what would have
-                    # happened had there been no match, and beats failing on a
-                    # page the operator cannot fix from.
-                    logger.info(
-                        f"Capture asked to attach to product {requested_product_id}, which "
-                        f"no longer exists; creating a product instead"
-                    )
         elif match is not None:
             if _corroborates(match, manufacturer, manufacturer_part_number):
                 product = match
@@ -1968,6 +1977,20 @@ class CatalogService:
             raise CaptureDecisionRequired(
                 f"This capture needs a decision: {'; '.join(reasons)}.",
                 CaptureAssessment(**assessment),
+            )
+
+        if requested_product_id is not None and product is None:
+            if refuse_missing_product:
+                raise ItemNotFoundError(
+                    f"Product {requested_product_id} not found", item_id=str(requested_product_id)
+                )
+            # The spec's stated edge case: the choice named a product that has
+            # since gone. Creating one is what would have happened had there
+            # been no match, and beats failing on a page the operator cannot
+            # fix from.
+            logger.info(
+                f"Capture asked to attach to product {requested_product_id}, which "
+                f"no longer exists; creating a product instead"
             )
 
         if product is None:
@@ -2044,6 +2067,31 @@ class CatalogService:
             # `contracts/purchase-pack-fields.md`.
             **_pack_fields(self, pack_count, paid_per_pack),
         )
+
+    @staticmethod
+    def _refuse_oversized_purchase(**values: Any) -> None:
+        """Refuse a value that does not fit its purchases column.
+
+        Raises:
+            ValidationError: Naming the first field that does not fit.
+        """
+        for field, value in values.items():
+            if value is None:
+                continue
+            label = field.replace('_', ' ')
+            if isinstance(value, str):
+                limit = Purchase.__table__.c[field].type.length
+                if len(value) > limit:
+                    raise ValidationError(
+                        f"The {label} is longer than {limit} characters",
+                        field=field, value=value[:100],
+                    )
+                continue
+            limit = MAX_PRICE if isinstance(value, Decimal) else MAX_INTEGER
+            if value > limit:
+                raise ValidationError(
+                    f"The {label} is too large: {value}", field=field, value=str(value)
+                )
 
     def _apply_pack(
         self,

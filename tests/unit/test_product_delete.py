@@ -188,6 +188,15 @@ class TestPage:
         assert 'ABC-1' in body
         assert 'None ABC-1' not in body
 
+    @pytest.mark.parametrize('sub_location,shown', [('Bin 3', 'Bin 3'), (None, 'None')])
+    def test_a_product_without_a_location(self, client, service, sub_location, shown):
+        """Not "None / Bin 3", which reads as a location called None."""
+        created = service.create_product(description='Widget', sub_location=sub_location)
+
+        body = client.get(f'/products/{created.id}/delete').get_data(as_text=True)
+
+        assert re.search(rf'id="delete-location">\s*{shown}\s*<', body)
+
     def test_a_product_with_purchases_gets_the_reason_and_no_button(self, client, service,
                                                                     product):
         service.record_purchase(product.id, 'Store', quantity=1)

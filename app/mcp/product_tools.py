@@ -536,12 +536,15 @@ def remove_product_identifier(args: dict) -> dict:
         'the product the listing\'s item id already names or a new one. The vendor and item '
         'id are derived from the URL when not given. When the capture looks like one '
         'already recorded, or the item id names a product without corroboration, it is '
-        'refused with details.assessment; call again with acknowledged_duplicate_of or '
-        'attach_to to decide.'
+        'refused with details.assessment; call again with the same arguments plus '
+        'acknowledged_duplicate_of for the first and attach_to for the second, or both when '
+        'both are reported. Acknowledging does not choose the product: without attach_to, a '
+        'listing whose item id names no product gets a new one.'
     ),
     input_schema=schema({
         'url': string('The listing URL.'),
-        'description': string('Your own wording for the product, for a new one.'),
+        'description': string('Your own wording for the product. Replaces the description of '
+                              'the product it is attached to.'),
         'unit_price': {'type': ['string', 'number'], 'description': 'Price of one item.'},
         'quantity': integer('How many.', minimum=1),
         'order_date': string('When it was ordered, YYYY-MM-DD; defaults to today.'),
@@ -553,7 +556,11 @@ def remove_product_identifier(args: dict) -> dict:
         'acknowledged_duplicate_of': integer('A purchase the assessment showed, to record '
                                              'alongside anyway.'),
         'attach_to': {'type': ['string', 'integer'],
-                      'description': '"new" for a new product, or a product ID to attach to.'},
+                      'description': '"new" for a new product, or the ID of an existing '
+                                     'product to attach to. When the item id already names '
+                                     'a product, only that product\'s ID or "new". Attaching does '
+                                     'not add the item id to the product; '
+                                     'add_product_identifier does.'},
     }, required=('url',)),
     read_only=False,
 )
@@ -561,6 +568,13 @@ def capture_listing(args: dict) -> dict:
     service = _get_catalog_service()
     url = args['url'].strip()
     unit_price = args.get('unit_price')
+    # capture_order takes anything unreadable as not given; say so instead.
+    attach_to = args.get('attach_to')
+    if attach_to not in (None, '', 'new'):
+        try:
+            int(attach_to)
+        except ValueError:
+            raise ToolError('attach_to must be "new" or a product ID')
     try:
         purchase = service.capture_order(
             vendor=args.get('vendor') or _vendor_from_url(url),
@@ -575,7 +589,8 @@ def capture_listing(args: dict) -> dict:
             manufacturer=args.get('manufacturer'),
             manufacturer_part_number=args.get('manufacturer_part_number'),
             acknowledged_duplicate_of=args.get('acknowledged_duplicate_of'),
-            attach_to=args.get('attach_to'),
+            attach_to=attach_to,
+            refuse_missing_product=True,
         )
     except CaptureDecisionRequired as e:
         raise ToolError(e.message, details={

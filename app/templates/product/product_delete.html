@@ -85,7 +85,7 @@
 
                     <dt class="col-sm-4">Location</dt>
                     <dd class="col-sm-8" id="delete-location">
-                        {{ product.location or 'None' }}{% if product.sub_location %} / {{ product.sub_location }}{% endif %}
+                        {{ [product.location, product.sub_location]|select|join(' / ') or 'None' }}
                     </dd>
 
                     <dt class="col-sm-4">Notes</dt>
