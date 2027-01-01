@@ -536,8 +536,10 @@ def remove_product_identifier(args: dict) -> dict:
         'the product the listing\'s item id already names or a new one. The vendor and item '
         'id are derived from the URL when not given. When the capture looks like one '
         'already recorded, or the item id names a product without corroboration, it is '
-        'refused with details.assessment; call again with acknowledged_duplicate_of for the '
-        'first and attach_to for the second, or both when both are reported.'
+        'refused with details.assessment; call again with the same arguments plus '
+        'acknowledged_duplicate_of for the first and attach_to for the second, or both when '
+        'both are reported. Acknowledging does not choose the product: without attach_to, a '
+        'listing whose item id names no product gets a new one.'
     ),
     input_schema=schema({
         'url': string('The listing URL.'),
@@ -556,7 +558,9 @@ def remove_product_identifier(args: dict) -> dict:
         'attach_to': {'type': ['string', 'integer'],
                       'description': '"new" for a new product, or the ID of an existing '
                                      'product to attach to. When the item id already names '
-                                     'a product, only that product\'s ID or "new".'},
+                                     'a product, only that product\'s ID or "new". Attaching does '
+                                     'not add the item id to the product; '
+                                     'add_product_identifier does.'},
     }, required=('url',)),
     read_only=False,
 )
