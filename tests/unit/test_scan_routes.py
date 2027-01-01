@@ -10,6 +10,7 @@ import pytest
 from app.catalog_service import CatalogService
 
 VALID_UPC_A = "012345678905"
+UNKNOWN_CODE = "No product carries the code <code>WIT0123456789</code>"
 
 
 @pytest.fixture
@@ -42,6 +43,32 @@ class TestSuccessfulAnswers:
         assert body['prefill']['identifier'] == '00012345678905'
         assert '/products/new' in body['url']
         assert 'identifier=00012345678905' in body['url']
+
+    def test_an_unknown_internal_code_says_no_product_carries_it(self, client):
+        """077 FR-007: what the label of a deleted product answers"""
+        body = client.post('/api/scan', json={'scan': 'WIT0123456789'}).get_json()
+
+        assert body['outcome'] == 'search'
+        assert UNKNOWN_CODE in client.get(body['url']).get_data(as_text=True)
+
+    def test_it_says_so_even_when_another_product_mentions_the_code(self, client, service):
+        service.create_product(description='Kept widget', notes='Replaces WIT0123456789')
+
+        page = client.get('/products?q=WIT0123456789').get_data(as_text=True)
+
+        assert UNKNOWN_CODE in page
+        assert 'Kept widget' in page
+
+    def test_it_says_so_for_a_code_typed_in_lower_case(self, client):
+        assert UNKNOWN_CODE in client.get('/products?q=wit0123456789').get_data(as_text=True)
+
+    def test_a_live_code_a_filter_excludes_is_not_called_unknown(self, client, service):
+        product = service.create_product(description='Widget')
+
+        page = client.get(f'/products?q={product.internal_code}&stock=low').get_data(as_text=True)
+
+        assert 'Nothing here matches' in page
+        assert UNKNOWN_CODE not in page
 
     def test_a_ja_id_is_200_and_goes_to_the_items_edit_page(self, client):
         """Feature 067: no existence check -- the edit page answers a miss"""

@@ -1,0 +1,108 @@
+{# 077. The confirmation for deleting a product, or the reason it is refused.
+   A page rather than a dialog, as for a purchase: what goes with the product is
+   listed here before the operator commits. #}
+{% extends "product/_layout.html" %}
+
+{% block page_icon %}bi-trash{% endblock %}
+{% block page_heading %}Delete a Product{% endblock %}
+
+{% block page_actions %}
+<a href="{{ url_for('product.product_detail', product_id=product.id) }}" class="btn btn-outline-secondary"
+   id="cancel-delete-product">
+    <i class="bi bi-arrow-left"></i> Cancel
+</a>
+{% endblock %}
+
+{% block product_content %}
+<div class="row">
+    <div class="col-lg-8">
+        {% if product.purchases %}
+        <div class="alert alert-warning" id="delete-product-refused">
+            <p>
+                <a href="{{ url_for('product.product_detail', product_id=product.id) }}">{{ product.description }}</a>
+                has <strong>{{ product.purchases|length }}
+                purchase{{ '' if product.purchases|length == 1 else 's' }}</strong>, so it cannot be deleted.
+            </p>
+            <p class="mb-0">
+                If those purchases were recorded in error, delete them from the product's
+                Purchase History first.
+            </p>
+        </div>
+        {% else %}
+        <div class="card mb-4 border-danger">
+            <div class="card-header bg-danger-subtle">
+                <h5 class="mb-0"><i class="bi bi-exclamation-triangle"></i> Delete this product?</h5>
+            </div>
+            <div class="card-body">
+                <p>This removes the product and everything listed here. It cannot be undone.</p>
+
+                <dl class="row mb-0" id="delete-product-details">
+                    <dt class="col-sm-4">Description</dt>
+                    <dd class="col-sm-8" id="delete-description">{{ product.description }}</dd>
+
+                    <dt class="col-sm-4">Manufacturer</dt>
+                    <dd class="col-sm-8">
+                        {{ [product.manufacturer, product.manufacturer_part_number]|select|join(' ') or 'None' }}
+                    </dd>
+
+                    <dt class="col-sm-4">Category</dt>
+                    <dd class="col-sm-8">{{ product.category_path or 'None' }}</dd>
+
+                    <dt class="col-sm-4">Internal Code</dt>
+                    <dd class="col-sm-8">
+                        <code id="delete-internal-code">{{ product.internal_code or '—' }}</code>
+                        <div class="text-body-secondary small">Labels already printed with it will stop scanning.</div>
+                    </dd>
+
+                    <dt class="col-sm-4">Other Identifiers</dt>
+                    <dd class="col-sm-8" id="delete-identifiers">
+                        {% for identifier in product.identifiers if identifier.id_type != 'INTERNAL' %}
+                        <div>
+                            {{ identifier.vendor }} {{ identifier.id_type }}
+                            <code>{{ identifier.value }}</code>
+                        </div>
+                        {% else %}
+                        None
+                        {% endfor %}
+                    </dd>
+
+                    <dt class="col-sm-4">Attached Files</dt>
+                    <dd class="col-sm-8" id="delete-attachment-count">{{ attachment_count or 'None' }}</dd>
+
+                    <dt class="col-sm-4">Specifications</dt>
+                    <dd class="col-sm-8" id="delete-specification-count">{{ product.specifications|length or 'None' }}</dd>
+
+                    <dt class="col-sm-4">Tags</dt>
+                    <dd class="col-sm-8" id="delete-tags">{{ product.tags|map(attribute='name')|join(', ') or 'None' }}</dd>
+
+                    <dt class="col-sm-4">Counted Quantity</dt>
+                    <dd class="col-sm-8" id="delete-quantity">
+                        {{ product.quantity if product.quantity is not none else 'Not tracked' }}
+                    </dd>
+
+                    <dt class="col-sm-4">Stock Flag</dt>
+                    <dd class="col-sm-8" id="delete-stock-flag">{{ product.stock_status or 'None' }}</dd>
+
+                    <dt class="col-sm-4">Location</dt>
+                    <dd class="col-sm-8" id="delete-location">
+                        {{ product.location or 'None' }}{% if product.sub_location %} / {{ product.sub_location }}{% endif %}
+                    </dd>
+
+                    <dt class="col-sm-4">Notes</dt>
+                    <dd class="col-sm-8 text-break" id="delete-notes" style="white-space: pre-wrap">{{ product.notes or 'None' }}</dd>
+                </dl>
+            </div>
+        </div>
+
+        <form method="POST" action="{{ url_for('product.product_delete', product_id=product.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"/>
+            <button type="submit" class="btn btn-danger" id="confirm-delete-product">
+                <i class="bi bi-trash"></i> Delete this product
+            </button>
+            <a href="{{ url_for('product.product_detail', product_id=product.id) }}"
+               class="btn btn-outline-secondary ms-2">Cancel</a>
+        </form>
+        {% endif %}
+    </div>
+</div>
+{% endblock %}

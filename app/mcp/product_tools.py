@@ -438,6 +438,37 @@ def print_product_labels(args: dict) -> dict:
     return label_outcome(printed, failed)
 
 
+@tool(
+    name='delete_product',
+    title='Delete a product',
+    description=(
+        'Permanently delete one product recorded in error, with everything recorded on it: '
+        'identifiers, specifications, tags, count, notes and attachments. There is no undo. Needs both product_id and code, '
+        'which must name the same product. Refused while the product has purchases. The '
+        'answer describes the deleted product, so an identifier worth keeping can be added '
+        'to another with add_product_identifier.'
+    ),
+    input_schema=schema(PRODUCT_REF_PROPERTIES, required=('product_id', 'code')),
+    read_only=False,
+    destructive=True,
+)
+def delete_product(args: dict) -> dict:
+    service = _get_catalog_service()
+    product = _load(service, args['product_id'])
+    if product.internal_code != args['code'].strip().upper():
+        # Without the right code: handing it over would make the check a
+        # formality for a caller that had the wrong product.
+        raise ToolError(
+            f'product_id {args["product_id"]} and code {args["code"]} do not name the same '
+            f'product; nothing was deleted. Check which product is meant with get_product.'
+        )
+    deleted = _detail(service, product.id)
+    deletion = _service_call(service.delete_product, product.id)
+    if deletion is None:
+        raise ToolError(f'Product {product.id} not found')
+    return {'deleted': deleted, 'attachments_deleted': deletion.attachments_deleted}
+
+
 # --------------------------------------------------------------------------
 # Identifiers, capture, scans, tags and categories (072)
 # --------------------------------------------------------------------------
@@ -560,7 +591,8 @@ def capture_listing(args: dict) -> dict:
     title='Resolve a scan',
     description=(
         'What a scanned or typed code is: a product we hold, a line of a captured order to '
-        'receive, an inventory item, or unknown (with what to prefill or search for).'
+        'receive, an inventory item, or unknown (with what to prefill or search for). An '
+        'INTERNAL code answered with outcome search is one no product carries.'
     ),
     input_schema=schema({'scan': string('The text exactly as scanned or typed.')},
                         required=('scan',)),

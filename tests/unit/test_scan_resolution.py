@@ -57,11 +57,13 @@ class TestInternalCode:
         assert resolution.outcome == 'product'
         assert resolution.product.id == product.id
 
-    def test_an_unknown_internal_code_offers_creation(self, service):
+    def test_an_unknown_internal_code_is_a_search(self, service):
+        """077 FR-007: the create form cannot store one, so it is not offered"""
         resolution = service.scan('WIT0123456789')
 
-        assert resolution.outcome == 'create'
-        assert resolution.prefill['identifier'] == 'WIT0123456789'
+        assert resolution.outcome == 'search'
+        assert resolution.classification.kind is ScanKind.INTERNAL
+        assert resolution.prefill == {}
         assert resolution.product is None
 
 

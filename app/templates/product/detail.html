@@ -20,6 +20,10 @@
     <i class="bi bi-arrow-left-right"></i> Move
 </a>
 {% endif %}
+<a href="{{ url_for('product.product_delete', product_id=product.id) }}" class="btn btn-outline-danger"
+   id="delete-product-btn">
+    <i class="bi bi-trash"></i> Delete
+</a>
 <a href="{{ url_for('product.product_search') }}" class="btn btn-outline-secondary">
     <i class="bi bi-list"></i> All Products
 </a>

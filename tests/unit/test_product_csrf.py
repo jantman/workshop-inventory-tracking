@@ -203,7 +203,7 @@ class TestTheCaptureExemption:
         from pathlib import Path
 
         source = Path('app/product/routes.py').read_text()
-        assert len(re.findall(r'^@csrf\.exempt', source, re.M)) == 19
+        assert len(re.findall(r'^@csrf\.exempt', source, re.M)) == 20
 
 
 class TestPagesCarryTheToken:

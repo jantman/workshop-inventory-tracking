@@ -48,6 +48,7 @@ from app.models import (
     ListingCapture,
     McMasterOrder,
     OPERATOR_IDENTIFIER_TYPES,
+    ProductDeletion,
 )
 from app.photo_service import PhotoService
 from app.product import bp
@@ -212,11 +213,22 @@ def product_search():
         flash(e.message, 'error')
         products = []
 
+    # Where a scan of a deleted product's label lands (077 FR-007). Looked up
+    # rather than read off an empty list: a filter can empty the list for a live
+    # code, and another product's notes can mention a dead one.
+    unknown_code = None
+    code = filters['q'].strip().upper()
+    if internal_id.is_internal_id(code):
+        if service.find_product_by_identifier(
+                code, id_type=IdentifierType.INTERNAL.value) is None:
+            unknown_code = code
+
     return render_template(
         'product/search.html',
         title='Products',
         products=products,
         filters=filters,
+        unknown_code=unknown_code,
     )
 
 
@@ -505,6 +517,64 @@ def product_edit(product_id):
         return redirect(url_for('product.product_detail', product_id=product_id))
 
     return render_template('product/edit.html', title='Edit Product', product=product)
+
+
+@bp.route('/products/<int:product_id>/delete', methods=['GET', 'POST'])
+def product_delete(product_id: int):
+    """Remove a product recorded in error (077).
+
+    GET confirms and POST deletes, as ``purchase_delete`` does. A product with
+    purchases gets the same page saying why it cannot be deleted.
+    """
+    service = _get_catalog_service()
+    product = _product_or_404(service, product_id)
+
+    if request.method == 'POST':
+        try:
+            deletion = service.delete_product(product_id)
+        except ValidationError as e:
+            # A purchase was added since the page was opened, which will now
+            # say so.
+            flash(e.message, 'error')
+            return redirect(url_for('product.product_delete', product_id=product_id))
+        if deletion is None:
+            raise ItemNotFoundError(f"Product {product_id} not found", item_id=str(product_id))
+
+        # Not 'success': main.js closes those after 5 seconds, and this may be
+        # the only list of identifiers to add to the product that was kept.
+        flash(_product_deleted_sentence(deletion), 'info')
+        return redirect(url_for('product.product_search'))
+
+    with PhotoService(_get_storage_backend()) as photos:
+        attachment_count = len(photos.get_product_attachments(product_id))
+
+    return render_template(
+        'product/product_delete.html',
+        title='Delete a Product',
+        product=product,
+        attachment_count=attachment_count,
+    )
+
+
+def _product_deleted_sentence(deletion: ProductDeletion) -> str:
+    """What was removed. Names the identifiers, in case one belongs elsewhere."""
+    product = deletion.product
+    sentence = f"Deleted {product['description']} ({product['internal_code']})."
+    identifiers = [
+        ' '.join(part for part in (i['vendor'], i['id_type'], i['value']) if part)
+        for i in product['identifiers'] if i['id_type'] != IdentifierType.INTERNAL.value
+    ]
+    if identifiers:
+        sentence += f" Its identifiers went with it: {', '.join(identifiers)}."
+    # Kept on the product itself, so usually not among the identifiers.
+    part_number = product['manufacturer_part_number']
+    if part_number and part_number not in [i['value'] for i in product['identifiers']]:
+        maker = f"{product['manufacturer']} " if product['manufacturer'] else ''
+        sentence += f" Its manufacturer part number was {maker}{part_number}."
+    if deletion.attachments_deleted:
+        noun = 'file' if deletion.attachments_deleted == 1 else 'files'
+        sentence += f" {deletion.attachments_deleted} attached {noun} went with it."
+    return sentence
 
 
 @bp.route('/products/<int:product_id>/purchases/new', methods=['GET', 'POST'])
@@ -2903,6 +2973,20 @@ def api_get_product(product_id):
     service = _get_catalog_service()
     product = _product_or_404(service, product_id)
     return jsonify({'success': True, 'product': product.to_dict(include_related=True)})
+
+
+@bp.route('/api/products/<int:product_id>', methods=['DELETE'])
+@csrf.exempt
+def api_delete_product(product_id: int):
+    """Delete a product with no purchases, and what only it owns (077)."""
+    deletion = _get_catalog_service().delete_product(product_id)
+    if deletion is None:
+        raise ItemNotFoundError(f"Product {product_id} not found", item_id=str(product_id))
+    return jsonify({
+        'success': True,
+        'product': deletion.product,
+        'attachments_deleted': deletion.attachments_deleted,
+    })
 
 
 @bp.route('/api/products/<int:product_id>/quantity', methods=['PATCH'])
