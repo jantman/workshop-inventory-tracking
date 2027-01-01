@@ -3674,7 +3674,7 @@ MCP clients such as these send JSON and no `Origin`.
 | `delete_product` | Permanently delete a product, with everything recorded on it. Needs both `product_id` and `code`, which must name the same product. Refused while it has purchases. |
 | `add_product_identifier` | Attach an identifier (part number, UPC, vendor item ID...). Refused when another product has it, naming that product. |
 | `remove_product_identifier` | Detach one identifier, by the `identifier_id` from `get_product`. The internal code cannot be removed. |
-| `capture_listing` | Record an order for a vendor listing URL as an outstanding purchase, on the product its item ID names or a new one. When it looks like a duplicate it is refused with `details.assessment`; call again with `acknowledged_duplicate_of` or `attach_to`. |
+| `capture_listing` | Record an order for a vendor listing URL as an outstanding purchase, on the product its item ID names or a new one. When it looks like a duplicate it is refused with `details.assessment`; call again with `acknowledged_duplicate_of` or `attach_to`. Refused when `attach_to` names a product that does not exist. |
 | `resolve_scan` | What a scanned or typed code is: a product, a captured order line to receive, an item, or unknown. |
 | `list_tags` | Every tag with how many products carry it. |
 | `rename_tag` | Rename a tag on every product; merges into the new name when it exists. |

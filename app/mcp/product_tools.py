@@ -553,7 +553,8 @@ def remove_product_identifier(args: dict) -> dict:
         'acknowledged_duplicate_of': integer('A purchase the assessment showed, to record '
                                              'alongside anyway.'),
         'attach_to': {'type': ['string', 'integer'],
-                      'description': '"new" for a new product, or a product ID to attach to.'},
+                      'description': '"new" for a new product, or the ID of an existing '
+                                     'product to attach to.'},
     }, required=('url',)),
     read_only=False,
 )
@@ -561,6 +562,15 @@ def capture_listing(args: dict) -> dict:
     service = _get_catalog_service()
     url = args['url'].strip()
     unit_price = args.get('unit_price')
+    # capture_order creates a product when this one is gone, for a web page whose
+    # operator cannot correct the ID. A caller here can, so it is told.
+    attach_to = args.get('attach_to')
+    if attach_to not in (None, '', 'new'):
+        try:
+            product_id = int(attach_to)
+        except ValueError:
+            raise ToolError('attach_to must be "new" or a product ID')
+        _load(service, product_id)
     try:
         purchase = service.capture_order(
             vendor=args.get('vendor') or _vendor_from_url(url),
@@ -575,7 +585,7 @@ def capture_listing(args: dict) -> dict:
             manufacturer=args.get('manufacturer'),
             manufacturer_part_number=args.get('manufacturer_part_number'),
             acknowledged_duplicate_of=args.get('acknowledged_duplicate_of'),
-            attach_to=args.get('attach_to'),
+            attach_to=attach_to,
         )
     except CaptureDecisionRequired as e:
         raise ToolError(e.message, details={
