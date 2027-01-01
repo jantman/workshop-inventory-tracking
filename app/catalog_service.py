@@ -1779,6 +1779,7 @@ class CatalogService:
         packs: Optional[Any] = None,
         pack_size: Optional[Any] = None,
         pack_price: Optional[Any] = None,
+        refuse_missing_product: bool = False,
     ) -> Purchase:
         """Capture an order while the vendor's listing is still on screen.
 
@@ -1835,6 +1836,9 @@ class CatalogService:
                 so applying it any earlier would apply it to the wrong product.
                 It never fetches an image; that is the route's job, and
                 deliberately outside this transaction.
+            refuse_missing_product: Raise when ``attach_to`` names a product
+                that does not exist, instead of creating one. For a caller that
+                can correct the id, which a page's operator cannot.
 
         Returns:
             The newly created Purchase.
@@ -1843,6 +1847,8 @@ class CatalogService:
             ValidationError: If vendor is missing or a value fails validation.
             CaptureDecisionRequired: If a duplicate or an uncorroborated
                 identifier match needs the operator's answer. Nothing is written.
+            ItemNotFoundError: With ``refuse_missing_product``, if ``attach_to``
+                names a product that does not exist. Nothing is written.
         """
         vendor_name = _clean(vendor)
         if not vendor_name:
@@ -1920,15 +1926,6 @@ class CatalogService:
                 match_open = True
             else:
                 product = self.get_product(requested_product_id)
-                if product is None:
-                    # The spec's stated edge case: the choice named a product
-                    # that has since gone. Creating one is what would have
-                    # happened had there been no match, and beats failing on a
-                    # page the operator cannot fix from.
-                    logger.info(
-                        f"Capture asked to attach to product {requested_product_id}, which "
-                        f"no longer exists; creating a product instead"
-                    )
         elif match is not None:
             if _corroborates(match, manufacturer, manufacturer_part_number):
                 product = match
@@ -1968,6 +1965,20 @@ class CatalogService:
             raise CaptureDecisionRequired(
                 f"This capture needs a decision: {'; '.join(reasons)}.",
                 CaptureAssessment(**assessment),
+            )
+
+        if requested_product_id is not None and product is None:
+            if refuse_missing_product:
+                raise ItemNotFoundError(
+                    f"Product {requested_product_id} not found", item_id=str(requested_product_id)
+                )
+            # The spec's stated edge case: the choice named a product that has
+            # since gone. Creating one is what would have happened had there
+            # been no match, and beats failing on a page the operator cannot
+            # fix from.
+            logger.info(
+                f"Capture asked to attach to product {requested_product_id}, which "
+                f"no longer exists; creating a product instead"
             )
 
         if product is None:

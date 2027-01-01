@@ -322,6 +322,13 @@ class TestCaptureAndScan:
         assert failure['error'] == f'Product {product.id} not found'
         assert service.list_products() == []
 
+    def test_capture_onto_a_missing_product_still_names_the_listings_own(self, client, service):
+        owner = ok(client, 'capture_listing', {
+            'url': self.URL, 'order_date': '2026-01-05'})['purchase']['product']
+        failure = fails(client, 'capture_listing', {
+            'url': self.URL, 'order_date': '2026-02-05', 'attach_to': 999999})
+        assert failure['details']['assessment']['matched_product_id'] == owner['product_id']
+
     def test_capture_onto_something_that_is_not_a_product_id_is_refused(self, client, service):
         failure = fails(client, 'capture_listing', {
             'url': self.URL, 'attach_to': 'WIT0123456789'})
