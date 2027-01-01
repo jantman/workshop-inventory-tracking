@@ -1076,7 +1076,7 @@ There is a scan box in the header on every page, so a scan starts wherever you
 already are. It also accepts typing, if you would rather. It takes inventory JA IDs
 as well as product codes: scan or type `JA000123` and that item's edit page opens.
 
-A scan always gets an answer. There is no "not found":
+A scan always gets an answer, even when nothing matches:
 
 | What you scanned | What happens |
 |---|---|

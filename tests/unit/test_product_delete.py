@@ -178,6 +178,16 @@ class TestPage:
         assert re.search(r'id="delete-quantity">\s*3\s*<', page)
         assert service.get_product(product.id) is not None
 
+    def test_a_part_number_without_a_manufacturer_stands_alone(self, client, service):
+        """Not "None ABC-1", which reads as a manufacturer called None."""
+        created = service.create_product(
+            description='Widget bracket', manufacturer_part_number='ABC-1')
+
+        body = client.get(f'/products/{created.id}/delete').get_data(as_text=True)
+
+        assert 'ABC-1' in body
+        assert 'None ABC-1' not in body
+
     def test_a_product_with_purchases_gets_the_reason_and_no_button(self, client, service,
                                                                     product):
         service.record_purchase(product.id, 'Store', quantity=1)

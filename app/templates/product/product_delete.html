@@ -42,7 +42,7 @@
 
                     <dt class="col-sm-4">Manufacturer</dt>
                     <dd class="col-sm-8">
-                        {{ product.manufacturer or 'None' }} {{ product.manufacturer_part_number or '' }}
+                        {{ [product.manufacturer, product.manufacturer_part_number]|select|join(' ') or 'None' }}
                     </dd>
 
                     <dt class="col-sm-4">Category</dt>
