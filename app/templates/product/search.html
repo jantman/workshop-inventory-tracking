@@ -24,7 +24,8 @@
 {% block product_content %}
 {% if unknown_code %}
 <div class="alert alert-warning" id="unknown-product-code">
-    No product carries the code <code>{{ unknown_code }}</code>. It may have been deleted.
+    No product carries the code <code>{{ unknown_code }}</code> as its internal code.
+    It may have been deleted.
 </div>
 {% endif %}
 {% set filters = filters if filters is defined else {} %}

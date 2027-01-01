@@ -2940,7 +2940,9 @@ class CatalogService:
             (i['id_type'], i['value'], i['vendor']) for i in deletion.product['identifiers']
         ]
         logger.info(
-            f"Deleted product {product_id} with identifiers {identifiers} "
+            f"Deleted product {product_id} with identifiers {identifiers}, "
+            f"manufacturer {deletion.product['manufacturer']!r}, "
+            f"part number {deletion.product['manufacturer_part_number']!r} "
             f"and {deletion.attachments_deleted} attachment(s)"
         )
         return deletion

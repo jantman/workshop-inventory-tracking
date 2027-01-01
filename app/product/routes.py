@@ -566,6 +566,11 @@ def _product_deleted_sentence(deletion: ProductDeletion) -> str:
     ]
     if identifiers:
         sentence += f" Its identifiers went with it: {', '.join(identifiers)}."
+    # Kept on the product itself, so usually not among the identifiers.
+    part_number = product['manufacturer_part_number']
+    if part_number and part_number not in [i['value'] for i in product['identifiers']]:
+        maker = f"{product['manufacturer']} " if product['manufacturer'] else ''
+        sentence += f" Its manufacturer part number was {maker}{part_number}."
     if deletion.attachments_deleted:
         noun = 'file' if deletion.attachments_deleted == 1 else 'files'
         sentence += f" {deletion.attachments_deleted} attached {noun} went with it."

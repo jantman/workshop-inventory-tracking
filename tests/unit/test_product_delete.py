@@ -209,6 +209,27 @@ class TestPage:
         assert '1 attached file went with it' in page
         assert service.get_product(product.id) is None
 
+    def test_confirming_names_a_part_number_that_is_not_an_identifier(self, client, service):
+        created = service.create_product(
+            description='Widget bracket', manufacturer='Acme', manufacturer_part_number='ABC-1')
+
+        page = client.post(f'/products/{created.id}/delete',
+                           follow_redirects=True).get_data(as_text=True)
+
+        assert 'Its manufacturer part number was Acme ABC-1.' in page
+
+    def test_confirming_does_not_repeat_a_part_number_that_is_an_identifier(
+            self, client, service):
+        created = service.create_product(
+            description='Widget bracket', manufacturer='Acme', manufacturer_part_number='ABC-1',
+            identifiers=[{'id_type': 'MPN', 'value': 'ABC-1'}])
+
+        page = client.post(f'/products/{created.id}/delete',
+                           follow_redirects=True).get_data(as_text=True)
+
+        assert 'MPN ABC-1' in page
+        assert 'Its manufacturer part number was' not in page
+
     def test_confirming_after_a_purchase_was_added_is_refused(self, client, service, product):
         service.record_purchase(product.id, 'Store', quantity=1)
 
